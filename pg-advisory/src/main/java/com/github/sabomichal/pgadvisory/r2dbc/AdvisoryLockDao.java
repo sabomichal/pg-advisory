@@ -82,16 +82,29 @@ final class AdvisoryLockDao {
                 .reduce(0L, Long::sum);
     }
 
+    /**
+     * Fails when the key's row was deleted meanwhile, an empty result would leave the key registered.
+     */
     Mono<Boolean> lock(Connection connection, String key) {
-        return queryOne(connection, LOCK.formatted(tableName), row -> Objects.requireNonNull(row.get("lock_result", Boolean.class)), key);
+        return queryOne(connection, LOCK.formatted(tableName), row -> Objects.requireNonNull(row.get("lock_result", Boolean.class)), key)
+                .single();
     }
 
+    /**
+     * False also when the key's row was deleted. Its advisory lock stays until the connection closes, but blocks nobody, a
+     * new row of the key gets a new id.
+     */
     Mono<Boolean> unlock(Connection connection, String key) {
-        return queryOne(connection, UNLOCK.formatted(tableName), row -> Objects.requireNonNull(row.get("unlock_result", Boolean.class)), key);
+        return queryOne(connection, UNLOCK.formatted(tableName), row -> Objects.requireNonNull(row.get("unlock_result", Boolean.class)), key)
+                .defaultIfEmpty(false);
     }
 
+    /**
+     * Fails when the key's row was deleted meanwhile, like {@link #lock}.
+     */
     Mono<Long> nextFencingToken(Connection connection, String key) {
-        return queryOne(connection, NEXT_FENCING_TOKEN.formatted(tableName), row -> Objects.requireNonNull(row.get("fencing_token", Long.class)), key);
+        return queryOne(connection, NEXT_FENCING_TOKEN.formatted(tableName), row -> Objects.requireNonNull(row.get("fencing_token", Long.class)), key)
+                .single();
     }
 
     private static Mono<Void> execute(Connection connection, String sql) {
