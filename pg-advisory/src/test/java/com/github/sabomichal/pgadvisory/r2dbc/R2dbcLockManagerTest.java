@@ -144,11 +144,11 @@ class R2dbcLockManagerTest {
     }
 
     @Test
-    void emptyWorkCompletesEmptyAndUnlocks() {
+    void emptyWorkCompletesWithNullAndUnlocks() {
         var lockManager = lockManager(settings("A"));
         var key = newKey();
 
-        assertThat(await(lockManager.tryWithLock(key, _ -> Mono.empty()))).isNull();
+        assertThat(await(lockManager.tryWithLock(key, _ -> Mono.empty()))).isEqualTo(new LockOutcome.Completed<>(null));
         assertThat(lockAndUnlock(lockManager, key)).isEqualTo(new LockOutcome.Completed<>(key));
     }
 
