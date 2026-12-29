@@ -17,6 +17,10 @@ import java.time.Duration;
  *                              lock connection anyway.
  * @param heartbeatInterval     How often the lock connection is validated, a broken one is re-created.
  * @param heartbeatTimeout      How long a validation of the lock connection may take, then it counts as broken.
+ * @param lockWaitTimeout       How long PostgreSQL lets a lock wait for another client's uncommitted row of the key,
+ *                              then the lock fails. Must be shorter than operation-timeout.
+ * @param operationTimeout      How long an operation on the lock connection may take, without its time in the queue,
+ *                              then the connection counts as broken.
  * @param unlockRetryMinBackoff First delay before a failed unlock is repeated.
  * @param unlockRetryMaxBackoff Longest delay between the repeats of a failed unlock.
  * @param schema                Lock table schema.
@@ -30,6 +34,8 @@ public record PgAdvisoryProperties(
         @DefaultValue("30s") Duration shutdownLockTimeout,
         @DefaultValue("1s") Duration heartbeatInterval,
         @DefaultValue("5s") Duration heartbeatTimeout,
+        @DefaultValue("5s") Duration lockWaitTimeout,
+        @DefaultValue("7s") Duration operationTimeout,
         @DefaultValue("100ms") Duration unlockRetryMinBackoff,
         @DefaultValue("5s") Duration unlockRetryMaxBackoff,
         @DefaultValue Schema schema,
@@ -64,6 +70,8 @@ public record PgAdvisoryProperties(
                 .shutdownLockTimeout(shutdownLockTimeout)
                 .heartbeatInterval(heartbeatInterval)
                 .heartbeatTimeout(heartbeatTimeout)
+                .lockWaitTimeout(lockWaitTimeout)
+                .operationTimeout(operationTimeout)
                 .unlockRetryMinBackoff(unlockRetryMinBackoff)
                 .unlockRetryMaxBackoff(unlockRetryMaxBackoff)
                 .build();
