@@ -147,6 +147,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
                                         // not an error: the held lock is released after this task, like any other
                                         .onErrorResume(error -> Mono.just(noToken(key, error, started, session)))
                                         : Mono.just(busy(key, started))))
+                        .transform(session::resetOnTimeout)
                         .doOnError(error -> {
                             currentlyProcessingLocks.remove(key);
                             log.debug("[{}] Lock failed key=[{}]", settings.applicationName(), key, error);
@@ -205,6 +206,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
     private Mono<Void> release(LockSession session, String key) {
         return session.execute(lockConnection -> lockConnection
                         .flatMap(connection -> dao.unlock(connection, key))
+                        .transform(session::resetOnTimeout)
                         // the lock went with the ended session
                         .onErrorResume(LockSession.SessionFinishedException.class, _ -> Mono.just(false)))
                 .retryWhen(Retry.backoff(Long.MAX_VALUE, settings.unlockRetryMinBackoff())

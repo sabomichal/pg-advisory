@@ -85,10 +85,6 @@ lets it run. To decide: the default, and a per-call overload or a setting only.
 - Errors of the locking itself are detected by their root cause only, the solution above looks at the
   whole cause chain. With the heartbeat this only delays the reset by up to `heartbeat-interval`, so it
   waits for a reproducible case.
-- An operation stuck on a half-open connection holds up the queue and the heartbeat behind it, only the
-  validation has a timeout. A timeout on every operation would also reset while an `INSERT` legitimately
-  waits for another client's uncommitted row of the key (see `cancelWhileLockingReleasesTheLock`), so it
-  needs a decision of its own.
 - An unlock that keeps failing on a healthy connection, e.g. after the lock table was dropped, is
   repeated for good, and its `tryWithLock` does not complete until a reset ends the session.
 
