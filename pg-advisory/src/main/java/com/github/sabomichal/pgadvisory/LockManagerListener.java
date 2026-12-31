@@ -7,26 +7,26 @@ import java.time.Duration;
 
 /**
  * Callbacks about locks and the lock connection. They run on the locking path, so they must be fast and must not
- * block. {@code lockDuration} includes waiting for the lock connection.
+ * block. {@code timeToLock} includes waiting for the lock connection.
  */
 public interface LockManagerListener {
 
     /**
      * The key was locked, the work starts next unless its caller cancelled meanwhile. Followed by exactly one {@link #onReleased}.
      */
-    default void onLocked(LockHandle handle, Duration lockDuration) {
+    default void onLocked(LockHandle handle, Duration timeToLock) {
     }
 
     /**
      * The key is locked by this or another instance, see {@link LockOutcome.Busy}. The work does not run.
      */
-    default void onBusy(String key, LockOutcome.Busy<?> busy, Duration lockDuration) {
+    default void onBusy(String key, LockOutcome.Busy<?> busy, Duration timeToLock) {
     }
 
     /**
      * The key could not be locked, {@code tryWithLock} returns {@link LockOutcome.Failed} with the same {@code error}. The work does not run.
      */
-    default void onLockFailed(String key, LockFailedException error, Duration lockDuration) {
+    default void onLockFailed(String key, LockFailedException error, Duration timeToLock) {
     }
 
     /**

@@ -8,7 +8,7 @@ import org.springframework.context.ApplicationEventPublisher;
 
 import java.time.Duration;
 
-/** Publishes the callbacks as {@link PgAdvisoryEvents}. */
+/** Publishes the callbacks as {@link PgAdvisoryEvent}. */
 public class ApplicationEventPublishingListener implements LockManagerListener {
 
     private final ApplicationEventPublisher publisher;
@@ -18,27 +18,27 @@ public class ApplicationEventPublishingListener implements LockManagerListener {
     }
 
     @Override
-    public void onLocked(LockHandle handle, Duration lockDuration) {
-        publisher.publishEvent(new PgAdvisoryEvents.Locked(handle, lockDuration));
+    public void onLocked(LockHandle handle, Duration timeToLock) {
+        publisher.publishEvent(new PgAdvisoryEvent.Locked(handle, timeToLock));
     }
 
     @Override
-    public void onBusy(String key, LockOutcome.Busy<?> busy, Duration lockDuration) {
-        publisher.publishEvent(new PgAdvisoryEvents.Busy(key, busy, lockDuration));
+    public void onBusy(String key, LockOutcome.Busy<?> busy, Duration timeToLock) {
+        publisher.publishEvent(new PgAdvisoryEvent.Busy(key, busy, timeToLock));
     }
 
     @Override
-    public void onLockFailed(String key, LockFailedException error, Duration lockDuration) {
-        publisher.publishEvent(new PgAdvisoryEvents.LockFailed(key, error, lockDuration));
+    public void onLockFailed(String key, LockFailedException error, Duration timeToLock) {
+        publisher.publishEvent(new PgAdvisoryEvent.LockFailed(key, error, timeToLock));
     }
 
     @Override
     public void onReleased(LockHandle handle, Duration heldDuration) {
-        publisher.publishEvent(new PgAdvisoryEvents.Released(handle, heldDuration));
+        publisher.publishEvent(new PgAdvisoryEvent.Released(handle, heldDuration));
     }
 
     @Override
     public void onConnectionReset() {
-        publisher.publishEvent(new PgAdvisoryEvents.ConnectionReset());
+        publisher.publishEvent(new PgAdvisoryEvent.ConnectionReset());
     }
 }
