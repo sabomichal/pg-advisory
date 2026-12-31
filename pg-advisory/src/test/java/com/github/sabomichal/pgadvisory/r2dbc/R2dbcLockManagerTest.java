@@ -430,7 +430,7 @@ class R2dbcLockManagerTest {
         var key = newKey();
 
         Thread.currentThread().interrupt();
-        var lockManager = lockManager(settings("A"));
+        var lockManager = lockManager(settings("A").shutdownLockTimeout(Duration.ofMillis(500)));
         assertThat(Thread.interrupted()).isTrue();
         hold(lockManager, key);
 
@@ -441,6 +441,41 @@ class R2dbcLockManagerTest {
         // PostgreSQL releases the session advisory lock once the closed connection's backend exits
         await().atMost(Duration.ofSeconds(10))
                 .untilAsserted(() -> assertThat(lockAndUnlock(other, key)).isEqualTo(new LockOutcome.Completed<>(key)));
+    }
+
+    @Test
+    void closeWaitsForRunningWork() {
+        var a = lockManager(settings("A"));
+        var b = lockManager(settings("B"));
+        var key = newKey();
+        var holder = hold(a, key);
+
+        var closing = CompletableFuture.runAsync(a::close);
+        // new locks are rejected, also of the running key
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThatThrownBy(() -> lockAndUnlock(a, key)).isInstanceOf(LockFailedException.class));
+        assertThat(lockAndUnlock(b, key)).isEqualTo(new LockOutcome.Busy<>(false));
+        assertThat(closing).isNotDone();
+
+        holder.release();
+        // well before the shutdown lock timeout of 30s
+        assertThat(closing).succeedsWithin(Duration.ofSeconds(10));
+        assertThat(lockAndUnlock(b, key)).isEqualTo(new LockOutcome.Completed<>(key));
+    }
+
+    @Test
+    void closeEndsAfterTheTimeoutWhenTheWorkDoesNot() {
+        var a = lockManager(settings("A").shutdownLockTimeout(Duration.ofMillis(500)));
+        var b = lockManager(settings("B"));
+        var key = newKey();
+        var holder = hold(a, key);
+
+        assertThat(CompletableFuture.runAsync(a::close)).succeedsWithin(Duration.ofSeconds(10));
+
+        assertThat(holder.outcome()).isNotDone();
+        await().atMost(Duration.ofSeconds(10))
+                .untilAsserted(() -> assertThat(lockAndUnlock(b, key)).isEqualTo(new LockOutcome.Completed<>(key)));
+        holder.release();
     }
 
     @Test

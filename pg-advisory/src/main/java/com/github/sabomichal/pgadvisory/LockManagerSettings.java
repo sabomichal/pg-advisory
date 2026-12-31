@@ -10,8 +10,8 @@ import java.util.regex.Pattern;
  * @param tableName             lock table, optionally schema qualified
  * @param applicationName       {@code application_name} of the lock connection, visible in {@code pg_stat_activity}
  * @param autoCreateSchema      create the lock table when it does not exist
- * @param shutdownLockTimeout   how long closing the lock manager waits for the queued operations, then it closes the
- *                              lock connection anyway
+ * @param shutdownLockTimeout   how long closing the lock manager waits for running work and its unlocks, then it closes
+ *                              the lock connection anyway and the work loses its locks
  * @param heartbeatInterval     how often the lock connection is validated, a broken one is re-created
  * @param lockWaitTimeout       how long PostgreSQL lets a lock wait for another client's uncommitted row of the key, then
  *                              the lock fails. Must be shorter than {@code connectionLivenessTimeout}
