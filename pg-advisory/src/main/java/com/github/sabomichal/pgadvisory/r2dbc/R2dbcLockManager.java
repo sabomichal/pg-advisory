@@ -131,7 +131,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
      * session has ended already.
      */
     private static <T> Mono<T> cancelWhenLockLost(LockSession session, LockHandle handle, Mono<T> work) {
-        Mono<T> lockLost = session.locksLost()
+        Mono<T> lockLost = session.sessionFinished()
                 .then(Mono.error(() -> new LockLostException("Lost the lock of key=[" + handle.key() + "], its work was cancelled")));
         return Mono.firstWithSignal(lockLost, work);
     }
