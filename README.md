@@ -1,10 +1,12 @@
-# pg-advisory
+# pg-fence
 
-[![Maven Central](https://img.shields.io/maven-central/v/com.github.sabomichal/pg-advisory?label=Maven%20Central)](https://central.sonatype.com/artifact/com.github.sabomichal/pg-advisory)
-[![Build](https://github.com/sabomichal/pg-advisory/actions/workflows/maven.yml/badge.svg)](https://github.com/sabomichal/pg-advisory/actions/workflows/maven.yml)
+[![Maven Central](https://img.shields.io/maven-central/v/com.github.sabomichal/pg-fence?label=Maven%20Central)](https://central.sonatype.com/artifact/com.github.sabomichal/pg-fence)
+[![Build](https://github.com/sabomichal/pg-fence/actions/workflows/maven.yml/badge.svg)](https://github.com/sabomichal/pg-fence/actions/workflows/maven.yml)
 
-Distributed locks for Java and Reactor, on PostgreSQL advisory locks. One dedicated R2DBC connection holds all locks
-of an instance. Spring Boot starter included.
+Distributed locks for Java on plain Postgres. With fencing tokens, no Redis.
+
+Built on Reactor and PostgreSQL advisory locks: one dedicated R2DBC connection holds all locks of an instance.
+Spring Boot starter included.
 
 ```java
 lockManager.tryWithLock("order-42", handle -> processOrder(handle.key()))
@@ -23,16 +25,16 @@ Needs Java 25+ and `org.postgresql:r2dbc-postgresql`; the starter needs Spring B
 ```xml
 <dependency>
     <groupId>com.github.sabomichal</groupId>
-    <artifactId>pg-advisory-spring-boot-starter</artifactId>  <!-- without Spring Boot: pg-advisory -->
-    <version>${pg-advisory.version}</version>
+    <artifactId>pg-fence-spring-boot-starter</artifactId>  <!-- without Spring Boot: pg-fence -->
+    <version>${pg-fence.version}</version>
 </dependency>
 ```
 
-Create the lock table with your migrations from `classpath:db/pg-advisory/V1__advisory_lock.sql`, or set
-`pg-advisory.schema.auto-create=true`. Without the table the lock manager fails on start.
+Create the lock table with your migrations from `classpath:db/pg-fence/V1__advisory_lock.sql`, or set
+`pg-fence.schema.auto-create=true`. Without the table the lock manager fails on start.
 
-**Spring Boot:** inject `LockManager`. It connects with `spring.r2dbc.*`, or `pg-advisory.r2dbc.*` when its `url` is set, on a
-connection of its own outside the application's pool. For full control define a `PgAdvisoryLockConnectionFactory` bean.
+**Spring Boot:** inject `LockManager`. It connects with `spring.r2dbc.*`, or `pg-fence.r2dbc.*` when its `url` is set, on a
+connection of its own outside the application's pool. For full control define a `PgFenceLockConnectionFactory` bean.
 
 **Plain Java:**
 
@@ -93,13 +95,13 @@ WHERE id = :id AND fencing_token <= :token   -- 0 rows: a newer holder was here
 
 ## Properties
 
-All under `pg-advisory`. In plain Java use `LockManagerSettings`.
+All under `pg-fence`. In plain Java use `LockManagerSettings`.
 
 | Property                              | Default            | Description                                                                              |
 |---------------------------------------|--------------------|------------------------------------------------------------------------------------------|
 | `enabled`                             | `true`             | Enables the auto-configuration.                                                          |
 | `table-name`                          | `advisory_lock`    | Lock table, optionally schema qualified.                                                 |
-| `application-name`                    | `pg-advisory`      | Name of the lock connection in `pg_stat_activity`.                                       |
+| `application-name`                    | `pg-fence`         | Name of the lock connection in `pg_stat_activity`.                                       |
 | `schema.auto-create`                  | `false`            | Creates the lock table on start when it is missing.                                      |
 | `r2dbc.url` / `username` / `password` | `spring.r2dbc.*`   | Lock connection.                                                                         |
 | `shutdown-grace-period`               | `30s`              | Time for running work to finish on shutdown, then it is cancelled.                       |
@@ -117,12 +119,12 @@ With a `MeterRegistry`, Spring Boot records these metrics. In plain Java pass a 
 
 | Metric                          | Type    | Description                                                                                         |
 |---------------------------------|---------|-----------------------------------------------------------------------------------------------------|
-| `pg.advisory.lock`              | timer   | Time to lock a key, tag `outcome`: `locked`, `busy_same_instance`, `busy_other_instance`, `failed`. |
-| `pg.advisory.hold`              | timer   | Time a lock was held.                                                                               |
-| `pg.advisory.locks.held`        | gauge   | Locks held now.                                                                                     |
-| `pg.advisory.connection.resets` | counter | Re-creations of a broken lock connection.                                                           |
+| `pg.fence.lock`                 | timer   | Time to lock a key, tag `outcome`: `locked`, `busy_same_instance`, `busy_other_instance`, `failed`. |
+| `pg.fence.hold`                 | timer   | Time a lock was held.                                                                               |
+| `pg.fence.locks.held`           | gauge   | Locks held now.                                                                                     |
+| `pg.fence.connection.resets`    | counter | Re-creations of a broken lock connection.                                                           |
 
-For your own callbacks register a `LockManagerListener` bean, or listen to the `PgAdvisoryEvent` application events. Both run
+For your own callbacks register a `LockManagerListener` bean, or listen to the `PgFenceEvent` application events. Both run
 on the locking path: keep them fast and non-blocking.
 
 ## Operations
