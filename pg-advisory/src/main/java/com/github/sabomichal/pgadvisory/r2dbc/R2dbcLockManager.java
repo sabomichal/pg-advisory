@@ -82,7 +82,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
         return Mono.usingWhen(
                         Mono.defer(() -> lock(key)),
                         attempt -> switch (attempt) {
-                            case LockAttempt.Locked(var handle, _, var session) -> cancelWhenLockLost(session, handle, Mono.defer(() -> work.apply(handle)))
+                            case LockAttempt.Locked(var handle, _, var session) -> cancelWhenLockLost(session, handle, work)
                                     .contextWrite(context -> context.put(LockHandle.CONTEXT_KEY, handle))
                                     .doFirst(() -> onLock.accept(handle))
                                     .doFinally(_ -> onFinally.accept(handle))
@@ -130,10 +130,12 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
      * Fails with {@link LockLostException} and cancels {@code work} when {@code session} ends, does not start it when the
      * session has ended already.
      */
-    private static <T> Mono<T> cancelWhenLockLost(LockSession session, LockHandle handle, Mono<T> work) {
+    private static <T> Mono<T> cancelWhenLockLost(LockSession session, DefaultLockHandle handle, Function<LockHandle, Mono<T>> work) {
         Mono<T> lockLost = session.sessionFinished()
                 .then(Mono.error(() -> new LockLostException("Lost the lock of key=[" + handle.key() + "], its work was cancelled")));
-        return Mono.firstWithSignal(lockLost, work);
+        var runningWork = Mono.defer(() -> work.apply(handle)).doOnCancel(handle::cancelWork);
+        // the first one to signal wins and Reactor cancels the other one: this is where lost work gets its cancel signal
+        return Mono.firstWithSignal(lockLost, runningWork);
     }
 
     private Mono<LockAttempt> lock(String key) {
@@ -318,7 +320,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
          * {@code lockedNanos} from {@link System#nanoTime()} for the hold time, {@code session} holds the lock and alone
          * can release it.
          */
-        record Locked(LockHandle handle, long lockedNanos, LockSession session) implements LockAttempt {
+        record Locked(DefaultLockHandle handle, long lockedNanos, LockSession session) implements LockAttempt {
         }
 
         /**

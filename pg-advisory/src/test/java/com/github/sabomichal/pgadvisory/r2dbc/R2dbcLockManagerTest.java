@@ -13,9 +13,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 import reactor.util.retry.Retry;
 
 import java.lang.reflect.Proxy;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -373,6 +375,58 @@ class R2dbcLockManagerTest {
         assertThat(listener.calls).containsExactly("locked " + key, "reset", "busy " + key + " here", "released " + key);
         assertThat(lockAndUnlock(a, key)).isEqualTo(new LockOutcome.Completed<>(key));
         assertThat(lockAndUnlock(b, key)).isEqualTo(new LockOutcome.Completed<>(key));
+    }
+
+    @Test
+    void lostLockRunsTheCancelCallbacks() {
+        var applicationName = "lock-manager-" + UUID.randomUUID();
+        var lockManager = lockManager(settings(applicationName).heartbeatInterval(Duration.ofMillis(200)));
+        var handle = new CompletableFuture<LockHandle>();
+        var stopped = new CompletableFuture<Void>();
+        var callbackThread = new CompletableFuture<String>();
+        // the cancel signal alone does not stop the blocking work
+        var outcome = lockManager.tryWithLock(newKey(), current -> Mono.fromCallable(() -> {
+            current.onCancel(() -> {
+                throw new SQLException("a failing callback does not stop the others");
+            });
+            current.onCancel(() -> {
+                callbackThread.complete(Thread.currentThread().getName());
+                stopped.complete(null);
+            });
+            handle.complete(current);
+            return stopped.join();
+        }).subscribeOn(Schedulers.boundedElastic())).toFuture();
+        handle.join();
+
+        assertThat(terminateConnections(applicationName)).isEqualTo(1);
+
+        assertThat(callbackThread).succeedsWithin(Duration.ofSeconds(10)).asString().startsWith("boundedElastic");
+        assertThat(outcome).failsWithin(Duration.ofSeconds(10)).withThrowableThat().withCauseInstanceOf(LockLostException.class);
+        // registered after the cancel
+        var late = new CompletableFuture<Void>();
+        handle.join().onCancel(() -> late.complete(null));
+        assertThat(late).succeedsWithin(Duration.ofSeconds(10));
+    }
+
+    @Test
+    void cancelCallbackRunsOnlyWhenTheWorkIsCancelled() {
+        var lockManager = lockManager(settings("A"));
+        var calls = new CopyOnWriteArrayList<String>();
+
+        await(lockManager.tryWithLock(newKey(), handle -> {
+            handle.onCancel(() -> calls.add("completed"));
+            return Mono.just("work");
+        }));
+        await(lockManager.tryWithLock(newKey(), handle -> {
+            handle.onCancel(() -> calls.add("failed"));
+            return Mono.error(new IllegalStateException("work failed"));
+        }).onErrorResume(IllegalStateException.class, _ -> Mono.empty()));
+        await(lockManager.tryWithLock(newKey(), handle -> {
+            handle.onCancel(() -> calls.add("cancelled by the caller"));
+            return Mono.never();
+        }).timeout(Duration.ofMillis(500), Mono.empty()));
+
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(calls).containsExactly("cancelled by the caller"));
     }
 
     @Test

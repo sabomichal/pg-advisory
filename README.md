@@ -117,12 +117,33 @@ When the lock connection breaks, or closing the lock manager runs out of `shutdo
 work loses its lock. The library then cancels the work and `tryWithLock` fails with `LockLostException`.
 
 - **The work may stop halfway.** Make it safe to run again, e.g. in one transaction.
-- **Only the reactive chain is cancelled.** Blocking code that already runs may go on, and so may a query
-  already sent to the database. The library cannot see when they end: the key is free on this instance
+- **The work gets a reactive cancel signal**, the same as when the caller of `tryWithLock` cancels, e.g. by
+  `timeout()`. It does not stop blocking code, stop that with `handle.onCancel`, see below.
+- **Nothing waits for the cancelled work to end**, the library cannot see it. The key is free on this instance
   right after the cancel, and other instances can lock it as soon as the connection is gone.
 - **The loss is noticed late**, within `heartbeat-interval`, or `connection-liveness-timeout` when the
   connection does not answer. For writes that must not land after those of a newer holder use the fencing
   token.
+
+`LockHandle.onCancel(callback)` runs the callback when the work is cancelled, so that it can stop blocking
+code, e.g. a long JDBC query:
+
+```java
+lockManager.tryWithLock("invoices", handle -> Mono.fromCallable(() -> {
+    try (var connection = dataSource.getConnection();
+         var statement = connection.prepareStatement(SQL)) {
+        handle.onCancel(statement::cancel);
+        return statement.executeUpdate();
+    }
+}).subscribeOn(Schedulers.boundedElastic()));
+```
+
+`subscribeOn` is necessary: without it, blocking work runs on the thread of the lock connection, which then
+serves no other lock and does not notice that it is broken.
+
+The callback runs at once when the work is cancelled already, and not at all when the work completes or fails. It may
+block and throw: it runs on `Schedulers.boundedElastic()` and its error is only logged. JDBC ignores a
+`cancel()` that comes just before the query starts, so set a query timeout as well.
 
 ### Fencing token
 

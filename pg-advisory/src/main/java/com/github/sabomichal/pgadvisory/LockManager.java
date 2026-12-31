@@ -14,8 +14,11 @@ public interface LockManager {
     /**
      * Locks {@code key} without waiting, runs {@code work} and unlocks, completes only after the lock is released. Never
      * empty. {@link LockFailedException}: not locked because of an error, the work did not run. {@link LockLostException}:
-     * the lock was lost and the running work cancelled, blocking code in it may still run. Errors of the work pass
-     * unchanged.
+     * the lock was lost and the running work got a reactive cancel signal. That does not stop blocking code, see
+     * {@link LockHandle#onCancel}. Errors of the work pass unchanged.
+     * <p>
+     * Blocking code must run on its own scheduler, e.g. by {@code subscribeOn(Schedulers.boundedElastic())}, otherwise it
+     * blocks the lock connection.
      */
     <T> Mono<LockOutcome<T>> tryWithLock(
             String key, Function<LockHandle, Mono<T>> work
@@ -73,5 +76,23 @@ public interface LockManager {
          * along with writes, so that their target rejects writes with an older token of the key.
          */
         long fencingToken();
+
+        /**
+         * Runs {@code callback} when the work is cancelled: its lock was lost, or the caller of {@link #tryWithLock}
+         * cancelled, e.g. by a timeout. Use it to stop blocking code, e.g. with {@code statement::cancel}. Runs at once
+         * when the work is cancelled already, never after the work completed or failed.
+         * <p>
+         * The callback may block, it runs on {@code Schedulers.boundedElastic()} and nothing waits for it. Its error is
+         * only logged.
+         */
+        void onCancel(CancelCallback callback);
+
+        /**
+         * Callback of {@link #onCancel}, may throw.
+         */
+        @FunctionalInterface
+        interface CancelCallback {
+            void run() throws Exception;
+        }
     }
 }
