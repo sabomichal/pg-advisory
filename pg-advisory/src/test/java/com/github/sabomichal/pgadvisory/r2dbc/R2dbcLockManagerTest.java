@@ -238,7 +238,8 @@ class R2dbcLockManagerTest {
     void heartbeatResetsALockConnectionThatDoesNotAnswer() {
         var listener = new RecordingListener();
         var lockManager = lockManager(hangingFirstValidation(TestPostgres.connectionFactory(), new CompletableFuture<>()),
-                settings("A").heartbeatInterval(Duration.ofMillis(200)).heartbeatTimeout(Duration.ofMillis(200)), listener);
+                settings("A").heartbeatInterval(Duration.ofMillis(200))
+                        .lockWaitTimeout(Duration.ofMillis(500)).dbResponseTimeout(Duration.ofSeconds(1)), listener);
 
         // without the timeout the validation would block the lock connection for good
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(listener.calls).containsOnlyOnce("reset"));
@@ -252,7 +253,8 @@ class R2dbcLockManagerTest {
         var listener = new RecordingListener();
         var validating = new CompletableFuture<Void>();
         var lockManager = lockManager(hangingFirstValidation(TestPostgres.connectionFactory(), validating),
-                settings("A").heartbeatInterval(Duration.ofMillis(200)).heartbeatTimeout(Duration.ofSeconds(1)), listener);
+                settings("A").heartbeatInterval(Duration.ofMillis(200))
+                        .lockWaitTimeout(Duration.ofMillis(500)).dbResponseTimeout(Duration.ofSeconds(1)), listener);
         validating.join();
 
         // queued behind the validation, it runs only after the session was reset
@@ -273,7 +275,7 @@ class R2dbcLockManagerTest {
         // without a heartbeat, only the timeout of the operation notices
         var lockManager = lockManager(firstStatement(TestPostgres.connectionFactory(), sql, hanging, Flux.never()),
                 settings("A").heartbeatInterval(Duration.ofHours(1))
-                        .lockWaitTimeout(Duration.ofMillis(200)).operationTimeout(Duration.ofMillis(500)), listener);
+                        .lockWaitTimeout(Duration.ofMillis(200)).dbResponseTimeout(Duration.ofMillis(500)), listener);
         var key = newKey();
 
         var stuck = lockManager.tryWithLock(key, handle -> Mono.just(handle.key())).toFuture();
@@ -287,8 +289,8 @@ class R2dbcLockManagerTest {
     }
 
     @Test
-    void lockWaitTimeoutMustBeShorterThanTheOperationTimeout() {
-        var settings = settings("A").lockWaitTimeout(Duration.ofSeconds(7)).operationTimeout(Duration.ofSeconds(7));
+    void lockWaitTimeoutMustBeShorterThanTheDbResponseTimeout() {
+        var settings = settings("A").lockWaitTimeout(Duration.ofSeconds(7)).dbResponseTimeout(Duration.ofSeconds(7));
 
         assertThatThrownBy(settings::build).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(settings.lockWaitTimeout(Duration.ZERO)::build).isInstanceOf(IllegalArgumentException.class);
@@ -331,7 +333,7 @@ class R2dbcLockManagerTest {
                         }, true)
                         : Mono.from(target.create())),
                 settings(applicationName).heartbeatInterval(Duration.ofHours(1))
-                        .lockWaitTimeout(Duration.ofMillis(200)).operationTimeout(Duration.ofMillis(500)));
+                        .lockWaitTimeout(Duration.ofMillis(200)).dbResponseTimeout(Duration.ofMillis(500)));
 
         assertThatThrownBy(() -> lockAndUnlock(lockManager, newKey())).isInstanceOf(LockFailedException.class);
         connecting.join();

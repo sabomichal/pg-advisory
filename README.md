@@ -192,9 +192,8 @@ All under `pg-advisory`.
 | `schema.auto-create`                    | `false`              | Creates the lock table on start when it does not exist.                   |
 | `shutdown-lock-timeout`                 | `30s`                | How long closing waits for the queued operations, then it closes anyway.  |
 | `heartbeat-interval`                    | `1s`                 | How often the lock connection is validated, a broken one is re-created.   |
-| `heartbeat-timeout`                     | `30s`                | How long a validation may take, then the connection counts as broken.     |
 | `lock-wait-timeout`                     | `5s`                 | How long a lock waits for an uncommitted row of its key, then it fails.   |
-| `operation-timeout`                     | `30s`                | How long an operation may take, then the connection counts as broken.     |
+| `db-response-timeout`                   | `30s`                | How long the database may take to answer, else the connection is broken.  |
 | `unlock-retry-min-backoff`              | `100ms`              | First delay before a failed unlock is repeated.                           |
 | `unlock-retry-max-backoff`              | `5s`                 | Longest delay between the repeats of a failed unlock.                     |
 | `r2dbc.url` / `username` / `password`   | *(`spring.r2dbc.*`)* | Dedicated, unpooled lock connection.                                      |
@@ -221,18 +220,17 @@ with a backoff, each time at the end of the queue, so that other locks go on, an
 until it succeeds. The lock connection serves one operation at a time, the others wait in a FIFO queue.
 
 A heartbeat validates the lock connection every `heartbeat-interval`, through the same queue. A
-validation that does not answer within `heartbeat-timeout`, or any operation within
-`operation-timeout`, not counting its time in the queue, means a broken connection. A broken
-connection is re-created, which drops its locks, and `LockManagerListener.onConnectionReset` is
-called. The operations still queued for it end with it: a lock fails with `LockFailedException`, an
-unlock has nothing left to release.
+validation or any other operation not answered within `db-response-timeout`, not counting its time in
+the queue, means a broken connection. A broken connection is re-created, which drops its locks, and
+`LockManagerListener.onConnectionReset` is called. The operations still queued for it end with it: a
+lock fails with `LockFailedException`, an unlock has nothing left to release.
 
 A lock that only waits for another client's uncommitted row of its key is ended by PostgreSQL after
 `lock-wait-timeout`: it fails with `LockFailedException`, the connection and its other locks stay.
-`lock-wait-timeout` must therefore be shorter than `operation-timeout`.
+`lock-wait-timeout` must therefore be shorter than `db-response-timeout`.
 
-Neither timeout limits the work under a lock. Lower `heartbeat-timeout` and `operation-timeout` notice an
-outage sooner, but a short network stall then costs running work its locks.
+Neither timeout limits the work under a lock. A lower `db-response-timeout` notices an outage sooner,
+but a short network stall then costs running work its locks.
 
 ## Limitations
 

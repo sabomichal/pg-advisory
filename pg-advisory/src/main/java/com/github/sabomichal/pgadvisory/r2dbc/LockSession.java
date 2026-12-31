@@ -66,9 +66,9 @@ final class LockSession {
      * task, so that the time in the queue does not count and the task handles the {@link SessionFinishedException}.
      */
     <T> Mono<T> resetOnTimeout(Mono<T> operation) {
-        return operation.timeout(settings.operationTimeout(), Mono.error(() -> {
+        return operation.timeout(settings.dbResponseTimeout(), Mono.error(() -> {
             resetConnection();
-            return new SessionFinishedException("The lock connection did not answer within [" + settings.operationTimeout() + "]");
+            return new SessionFinishedException("The lock connection did not answer within [" + settings.dbResponseTimeout() + "]");
         }));
     }
 
@@ -79,9 +79,7 @@ final class LockSession {
     Mono<Void> checkAndResetConnection() {
         // reset within the task, so the tasks queued behind it find the session ended
         return execute(lockConnection -> lockConnection
-                // an unanswered validation counts as broken, it would block the queue
-                .flatMap(connection -> Mono.from(connection.validate(ValidationDepth.REMOTE))
-                        .timeout(settings.heartbeatTimeout(), Mono.just(false)))
+                .flatMap(connection -> Mono.from(connection.validate(ValidationDepth.REMOTE)))
                 .transform(this::resetOnTimeout)
                 .flatMap(valid -> valid ? Mono.<Void>empty() : Mono.error(new ConnectionValidationException()))
                 .doOnError(R2dbcNonTransientResourceException.class, _ -> resetConnection())
