@@ -178,8 +178,7 @@ With Spring Boot every `LockManagerListener` bean is registered, and the auto-co
 | `pg.advisory.connection.resets` | counter | Re-creations of a broken lock connection.                                                           |
 
 Without Spring Boot, pass a `MicrometerLockManagerListener` to the constructor. `micrometer-core` is an
-optional dependency. A health indicator comes later, reporting the state of the lock connection from the
-heartbeat, see [ROADMAP.md](ROADMAP.md).
+optional dependency.
 
 ## Properties
 
@@ -203,7 +202,8 @@ All under `pg-advisory`.
 `tryWithLock` locks the key twice:
 
 1. **In memory**, so that the same instance cannot lock it again: session advisory locks are
-   reentrant on the one lock connection. A key held here is `Busy(sameInstance = true)`.
+   reentrant on the one lock connection. A key held here is `Busy(sameInstance = true)` until its work
+   ends, also after the lock connection was re-created.
 2. **In PostgreSQL**, on the shared lock connection, in autocommit:
    ```sql
    INSERT INTO advisory_lock (lock_key) VALUES (:key) ON CONFLICT (lock_key) DO NOTHING;
@@ -231,9 +231,8 @@ nothing left to release.
   The heartbeat notices it within `heartbeat-interval` and calls `LockManagerListener.onConnectionReset`,
   the work itself is not told. The library issues the fencing token, the target of a write has to check
   it, see [Fencing token](#fencing-token).
-- Known weaknesses of the current implementation, e.g. a reset lets this instance lock a key again
-  while the old work under it still runs, and how they are going to be fixed step by step: see
-  [ROADMAP.md](ROADMAP.md).
+- Known weaknesses of the current implementation, e.g. closing does not wait for running work, and how
+  they are going to be fixed step by step: see [ROADMAP.md](ROADMAP.md).
 - The lock connection must reach PostgreSQL directly or through a pooler in session mode, and must
   not come from a pool. `idle_session_timeout` of the database must be longer than `heartbeat-interval`.
 
