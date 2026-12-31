@@ -7,19 +7,7 @@ on the branch [`full-implementation`](../../tree/full-implementation).
 The library only issues the fencing token, the target of a write checks it, see
 [Fencing token](README.md#fencing-token). It does not coordinate a takeover with work transactions.
 
-## 1. An operation stuck on a half-open connection
-
-**Problem.** Only the validation has a timeout. When the network drops while an operation runs, the
-operation never answers, and the heartbeat waits in the queue behind it: the loss is not detected and no
-key can be locked until the operating system gives the connection up.
-
-**Solution.** A `lock_timeout` on the lock connection, so that the server ends an `INSERT` that waits
-for another client's uncommitted row of the key and the connection stays healthy. A longer timeout in the
-client for every operation, after which the connection counts as broken and is reset.
-*Tests:* an operation that never answers resets the session and the next lock succeeds, an `INSERT`
-waiting for an uncommitted row fails its lock without a reset.
-
-## 2. Closing waits for running work
+## 1. Closing waits for running work
 
 **Problem.** `close()` waits for the queued operations only. Running work loses its locks in the middle,
 and another instance can start the same work next to it, e.g. on every deployment.
@@ -29,7 +17,7 @@ timeout, and only then closes the lock connection. No `start()`/`stop()` and no 
 *Tests:* closing waits for running work while another instance finds the key busy, closing ends after the
 timeout when the work does not.
 
-## 3. `LockHandle.lost()`
+## 2. `LockHandle.lost()`
 
 **Problem.** Work under a lock cannot learn that the lock is gone. Only the listener sees
 `onConnectionReset`, and not which work it hits. A fencing token does not help where nobody checks it,
@@ -40,7 +28,7 @@ The caller cancels the work with `takeUntilOther(handle.lost())`. It does not re
 may be past its last check when the lock is lost.
 *Test:* a held key, the connection terminated, `handle.lost()` completes within the heartbeat interval.
 
-## 4. A failed connect is not a reset
+## 3. A failed connect is not a reset
 
 **Problem.** Every failed attempt to connect is reported as a reset, although no connection was lost:
 `onConnectionReset`, the metric and the warning that all locks are lost. A failed login
