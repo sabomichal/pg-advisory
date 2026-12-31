@@ -127,11 +127,17 @@ With a `MeterRegistry`, Spring Boot records these metrics. In plain Java pass a 
 For your own callbacks register a `LockManagerListener` bean, or listen to the `PgFenceEvent` application events. Both run
 on the locking path: keep them fast and non-blocking.
 
-## Operations
+## In production
 
-- **Connect directly or through a pooler in session mode.** Transaction pooling breaks session locks.
-- **`idle_session_timeout`** of the database must be longer than `heartbeat-interval`.
-- **`shutdown-grace-period`** must be shorter than the time the process gets to stop, 30 s by default in Kubernetes.
+Locks live as long as the lock connection. Check three settings around it:
+
+- **PgBouncer or another pooler:** use session mode, or connect to PostgreSQL directly. In transaction mode the pooler
+  runs each statement on any of its database connections. A lock then stays on a connection that others use too: two
+  instances can get the same key, or the key is never unlocked.
+- **`idle_session_timeout` in PostgreSQL:** off by default. When you set it, make it longer than `heartbeat-interval`.
+  Otherwise PostgreSQL closes the lock connection between two heartbeats and running work ends as `Lost`.
+- **`shutdown-grace-period`:** make it shorter than the time the process gets to stop. Kubernetes gives 30 s, the same as the
+  default here, so set e.g. `20s`. Otherwise the process is killed before the work can finish or be cancelled.
 
 ## Build
 
