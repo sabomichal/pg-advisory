@@ -24,7 +24,7 @@ public interface LockManagerListener {
     }
 
     /**
-     * The key could not be locked, {@code tryWithLock} fails with the same {@code error}. The work does not run.
+     * The key could not be locked, {@code tryWithLock} returns {@link LockOutcome.Failed} with the same {@code error}. The work does not run.
      */
     default void onLockFailed(String key, LockFailedException error, Duration lockDuration) {
     }
