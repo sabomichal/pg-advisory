@@ -11,6 +11,8 @@ lockManager.tryWithLock("order-42", handle -> processOrder(handle.key()))
         .flatMap(outcome -> switch (outcome) {
             case LockOutcome.Completed<Order>(var order) -> Mono.justOrEmpty(order);
             case LockOutcome.Busy<Order> _ -> Mono.empty();   // locked elsewhere or already running here
+            case LockOutcome.Failed<Order>(var error) -> Mono.error(error);   // not locked, the work did not run
+            case LockOutcome.Lost<Order> _ -> Mono.error(new IllegalStateException("lock lost"));   // work cancelled halfway
         });
 ```
 
@@ -95,12 +97,20 @@ In a Spring application without Boot, return it from a `@Bean` method; Spring cl
   `null` when the work completed empty, e.g. a `Mono<Void>`.
 - `Busy(sameInstance)`: the key is locked, by this instance when `sameInstance`, otherwise by another
   one; the work did not run.
+- `Failed(error)`: the key could not be locked because of an error, e.g. the database is unreachable, the
+  lock manager is closed, or the fencing token could not be issued (the lock is released before); the work
+  did not run. The `LockFailedException` in `error` has the cause.
+- `Lost()`: the lock was lost while the work ran and the work was cancelled, see [Lost lock](#lost-lock).
 
-It fails with `LockFailedException` when the key could not be locked because of an error, e.g. the
-database is unreachable, the lock manager is closed, or the fencing token could not be issued (the
-lock is released before); the work did not run then either. It fails with `LockLostException` when the
-lock was lost while the work ran, see [Lost lock](#lost-lock). Errors of
-the work are propagated unchanged. A failed unlock does not fail it: the unlock is repeated with a
+An error of `tryWithLock` is always an error of the work, propagated unchanged. `Failed` and `Lost` are values, the
+library only logs them:
+
+- **A reactive transaction around `tryWithLock` commits** also after `Lost`, with the work done in part. Put the
+  transaction into the work, or turn `Lost` into an error as in the first example.
+- **`retry` does not repeat them**, unless they are turned into an error before it.
+- **The outcome of an inner lock is the value of the outer one**, e.g. `Completed(Lost())`.
+
+A failed unlock is not an outcome: the unlock is repeated with a
 backoff from `unlock-retry-min-backoff` up to `unlock-retry-max-backoff` until it succeeds or the lock
 connection is re-created, and `tryWithLock` completes only then.
 
@@ -121,7 +131,7 @@ lockManager.tryWithLock("invoices", handle -> Mono.fromCallable(() -> sendInvoic
 ### Lost lock
 
 When the lock connection breaks, or closing the lock manager runs out of `shutdown-lock-timeout`, running
-work loses its lock. The library then cancels the work and `tryWithLock` fails with `LockLostException`.
+work loses its lock. The library then cancels the work and `tryWithLock` returns `Lost`.
 
 - **The work may stop halfway.** Make it safe to run again, e.g. in one transaction.
 - **The work gets a reactive cancel signal**, the same as when the caller of `tryWithLock` cancels, e.g. by
@@ -193,7 +203,7 @@ A `LockManagerListener` gets a callback for every lock attempt and every release
 |---------------------|------------------------------------------------------------------------------------------|
 | `onLocked`          | The key was locked, right before the work starts.                                        |
 | `onBusy`            | The key was busy, with the `Busy` outcome.                                               |
-| `onLockFailed`      | Locking failed with `LockFailedException`.                                               |
+| `onLockFailed`      | Locking failed, with the error of the `Failed` outcome.                                               |
 | `onReleased`        | After the lock was released, a failed unlock is repeated until then. Every `onLocked` is followed by exactly one. |
 | `onConnectionReset` | The lock connection was found broken and re-created. Its locks are gone, work running under them is cancelled right after. |
 
@@ -263,13 +273,13 @@ heartbeat, lock or unlock not answered within `connection-liveness-timeout`, not
 the queue, means a broken connection. A broken connection is re-created, which drops its locks, and
 `LockManagerListener.onConnectionReset` is called, then running work is cancelled, see
 [Lost lock](#lost-lock). The operations still queued for it end with it: a
-lock fails with `LockFailedException`, an unlock has nothing left to release.
+lock ends with `Failed`, an unlock has nothing left to release.
 
-A failed connect is not a reset, no lock was lost: the lock fails with `LockFailedException` and the next
+A failed connect is not a reset, no lock was lost: the lock ends with `Failed` and the next
 lock or heartbeat connects again.
 
 A lock that only waits for another client's uncommitted row of its key is ended by PostgreSQL after
-`lock-wait-timeout`: it fails with `LockFailedException`, the connection and its other locks stay.
+`lock-wait-timeout`: it ends with `Failed`, the connection and its other locks stay.
 `lock-wait-timeout` must therefore be shorter than `connection-liveness-timeout`.
 
 Neither of these two timeouts limits the work under a lock. A lower `connection-liveness-timeout` notices an outage sooner,

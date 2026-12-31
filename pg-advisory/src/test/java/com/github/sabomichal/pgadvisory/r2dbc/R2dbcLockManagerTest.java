@@ -138,6 +138,26 @@ class R2dbcLockManagerTest {
     }
 
     @Test
+    void outcomeOfAnInnerLockIsAValueOfTheOuterOne() {
+        var outer = lockManager(settings("A"));
+        var closed = lockManager(settings("B"));
+        closed.close();
+
+        var outcome = await(outer.tryWithLock(newKey(), _ -> closed.tryWithLock(newKey(), _ -> Mono.just("work"))));
+
+        assertThat(outcome).isInstanceOfSatisfying(LockOutcome.Completed.class,
+                completed -> assertThat(completed.value()).isInstanceOf(LockOutcome.Failed.class));
+    }
+
+    @Test
+    void lockFailedExceptionThrownByTheWorkIsAnErrorOfTheWork() {
+        var lockManager = lockManager(settings("A"));
+        var failure = new LockFailedException("inner lock", new IllegalStateException());
+
+        assertThatThrownBy(() -> await(lockManager.tryWithLock(newKey(), _ -> Mono.error(failure)))).isSameAs(failure);
+    }
+
+    @Test
     void emptyWorkCompletesWithNullAndUnlocks() {
         var lockManager = lockManager(settings("A"));
         var key = newKey();
@@ -147,12 +167,11 @@ class R2dbcLockManagerTest {
     }
 
     @Test
-    void unreachableDatabaseFailsWithLockFailedException() {
+    void unreachableDatabaseIsAFailedOutcome() {
         var lockManager = lockManager(ConnectionFactories.get("r2dbc:postgresql://user:password@localhost:1/db"), settings("A"));
         var workRan = new AtomicBoolean();
 
-        assertThatThrownBy(() -> await(lockManager.tryWithLock(newKey(), _ -> Mono.fromRunnable(() -> workRan.set(true)))))
-                .isInstanceOf(LockFailedException.class)
+        assertThat(failure(await(lockManager.tryWithLock(newKey(), _ -> Mono.fromRunnable(() -> workRan.set(true))))))
                 .hasCauseInstanceOf(R2dbcNonTransientResourceException.class);
         assertThat(workRan).isFalse();
     }
@@ -165,8 +184,7 @@ class R2dbcLockManagerTest {
                 settings("A").heartbeatInterval(Duration.ofHours(1)), listener);
 
         for (int i = 0; i < 2; i++) {
-            assertThatThrownBy(() -> lockAndUnlock(lockManager, newKey()))
-                    .isInstanceOf(LockFailedException.class)
+            assertThat(failure(lockAndUnlock(lockManager, newKey())))
                     .hasCauseInstanceOf(R2dbcPermissionDeniedException.class);
         }
 
@@ -182,7 +200,7 @@ class R2dbcLockManagerTest {
                 settings("A").heartbeatInterval(Duration.ofHours(1))
                         .lockWaitTimeout(Duration.ofMillis(500)).connectionLivenessTimeout(Duration.ofSeconds(1)), listener);
 
-        assertThatThrownBy(() -> lockAndUnlock(lockManager, newKey())).isInstanceOf(LockFailedException.class);
+        assertThat(failure(lockAndUnlock(lockManager, newKey()))).isNotNull();
 
         var key = newKey();
         assertThat(lockAndUnlock(lockManager, key)).isEqualTo(new LockOutcome.Completed<>(key));
@@ -198,7 +216,7 @@ class R2dbcLockManagerTest {
         lockAndUnlock(b, key);
 
         // a session advisory lock survives the rollback of the transaction it was taken in
-        await(a.tryWithLock(key, handle -> Mono.just(handle.key())).onErrorResume(LockFailedException.class, _ -> Mono.empty()));
+        await(a.tryWithLock(key, handle -> Mono.just(handle.key())));
 
         assertThat(lockAndUnlock(b, key)).isEqualTo(new LockOutcome.Completed<>(key));
     }
@@ -233,8 +251,7 @@ class R2dbcLockManagerTest {
         assertThat(terminateConnections(applicationName)).isEqualTo(1);
         // without a heartbeat, the non-transient error of a lock checks the connection
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
-            await(lockManager.tryWithLock(newKey(), handle -> Mono.just(handle.key()))
-                    .onErrorResume(LockFailedException.class, _ -> Mono.empty()));
+            await(lockManager.tryWithLock(newKey(), handle -> Mono.just(handle.key())));
             assertThat(listener.calls).containsOnlyOnce("reset");
         });
 
@@ -281,8 +298,7 @@ class R2dbcLockManagerTest {
         validating.join();
 
         // queued behind the validation, it runs only after the session was reset
-        assertThatThrownBy(() -> lockAndUnlock(lockManager, newKey()))
-                .isInstanceOf(LockFailedException.class)
+        assertThat(failure(lockAndUnlock(lockManager, newKey())))
                 .hasRootCauseInstanceOf(LockSession.SessionFinishedException.class);
 
         assertThat(listener.calls).containsOnlyOnce("reset");
@@ -306,7 +322,7 @@ class R2dbcLockManagerTest {
         await().atMost(Duration.ofSeconds(10)).until(stuck::isDone);
 
         // the lock fails, an unlock has nothing left to release
-        assertThat(stuck.isCompletedExceptionally()).isEqualTo(sql.equals("INSERT INTO"));
+        assertThat(stuck.join()).isInstanceOf(sql.equals("INSERT INTO") ? LockOutcome.Failed.class : LockOutcome.Completed.class);
         assertThat(listener.calls).containsOnlyOnce("reset");
         assertThat(lockAndUnlock(lockManager, key)).isEqualTo(new LockOutcome.Completed<>(key));
     }
@@ -330,8 +346,7 @@ class R2dbcLockManagerTest {
         var blocker = await(Mono.<Connection>from(TestPostgres.connectionFactory().create()));
         await(Mono.from(blocker.beginTransaction()).then(execute(blocker, "INSERT INTO advisory_lock (lock_key) VALUES ($1)", key)));
 
-        assertThatThrownBy(() -> lockAndUnlock(a, key))
-                .isInstanceOf(LockFailedException.class)
+        assertThat(failure(lockAndUnlock(a, key)))
                 .hasRootCauseMessage("canceling statement due to lock timeout");
         await(Mono.from(blocker.rollbackTransaction()).then(Mono.from(blocker.close())));
 
@@ -358,7 +373,7 @@ class R2dbcLockManagerTest {
                 settings(applicationName).heartbeatInterval(Duration.ofHours(1))
                         .lockWaitTimeout(Duration.ofMillis(200)).connectionLivenessTimeout(Duration.ofMillis(500)));
 
-        assertThatThrownBy(() -> lockAndUnlock(lockManager, newKey())).isInstanceOf(LockFailedException.class);
+        assertThat(failure(lockAndUnlock(lockManager, newKey()))).isNotNull();
         connecting.join();
         var connection = await(Mono.<Connection>from(target.create()));
         late.complete(connection);
@@ -387,7 +402,7 @@ class R2dbcLockManagerTest {
 
         assertThat(terminateConnections(applicationName)).isEqualTo(1);
 
-        assertThat(outcome).failsWithin(Duration.ofSeconds(10)).withThrowableThat().withCauseInstanceOf(LockLostException.class);
+        assertThat(outcome).succeedsWithin(Duration.ofSeconds(10)).isEqualTo(new LockOutcome.Lost<>());
         assertThat(calls).containsExactly("cancelled");
         // the key is free only after the work was cancelled
         assertThat(busyWhenCancelled).isCompletedWithValue(new LockOutcome.Busy<>(true));
@@ -421,7 +436,7 @@ class R2dbcLockManagerTest {
         assertThat(terminateConnections(applicationName)).isEqualTo(1);
 
         assertThat(callbackThread).succeedsWithin(Duration.ofSeconds(10)).asString().startsWith("boundedElastic");
-        assertThat(outcome).failsWithin(Duration.ofSeconds(10)).withThrowableThat().withCauseInstanceOf(LockLostException.class);
+        assertThat(outcome).succeedsWithin(Duration.ofSeconds(10)).isEqualTo(new LockOutcome.Lost<>());
         // registered after the cancel
         var late = new CompletableFuture<Void>();
         handle.join().onCancel(() -> late.complete(null));
@@ -443,7 +458,7 @@ class R2dbcLockManagerTest {
         var other = newKey();
         assertThat(lockAndUnlock(lockManager, other)).isEqualTo(new LockOutcome.Completed<>(other));
         assertThat(CompletableFuture.runAsync(lockManager::close)).succeedsWithin(Duration.ofSeconds(10));
-        assertThat(outcome).failsWithin(Duration.ofSeconds(10)).withThrowableThat().withCauseInstanceOf(LockLostException.class);
+        assertThat(outcome).succeedsWithin(Duration.ofSeconds(10)).isEqualTo(new LockOutcome.Lost<>());
         stopped.complete(null);
     }
 
@@ -478,7 +493,7 @@ class R2dbcLockManagerTest {
         var outcome = lockManager.tryWithLock(key, handle -> {
             working.complete(null);
             return attempts.incrementAndGet() == 1 ? Mono.never() : Mono.just(handle.key());
-        }).retryWhen(Retry.max(1).filter(LockLostException.class::isInstance)).toFuture();
+        }).flatMap(R2dbcLockManagerTest::lostAsError).retryWhen(Retry.max(1)).toFuture();
         working.join();
 
         assertThat(terminateConnections(applicationName)).isEqualTo(1);
@@ -521,7 +536,7 @@ class R2dbcLockManagerTest {
         var lockManager = lockManager(ConnectionFactories.get("r2dbc:postgresql://user:password@localhost:1/db"), settings("A"), listener);
         var key = newKey();
 
-        assertThatThrownBy(() -> await(lockManager.tryWithLock(key, _ -> Mono.just("work")))).isInstanceOf(LockFailedException.class);
+        assertThat(failure(await(lockManager.tryWithLock(key, _ -> Mono.just("work"))))).isNotNull();
 
         assertThat(listener.calls).containsExactly("failed " + key);
     }
@@ -576,7 +591,7 @@ class R2dbcLockManagerTest {
         var closing = CompletableFuture.runAsync(a::close);
         // new locks are rejected, also of the running key
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
-                assertThatThrownBy(() -> lockAndUnlock(a, key)).isInstanceOf(LockFailedException.class));
+                assertThat(failure(lockAndUnlock(a, key))).isNotNull());
         assertThat(lockAndUnlock(b, key)).isEqualTo(new LockOutcome.Busy<>(false));
         assertThat(closing).isNotDone();
 
@@ -595,7 +610,7 @@ class R2dbcLockManagerTest {
 
         assertThat(CompletableFuture.runAsync(a::close)).succeedsWithin(Duration.ofSeconds(10));
 
-        assertThat(holder.outcome()).failsWithin(Duration.ofSeconds(10)).withThrowableThat().withCauseInstanceOf(LockLostException.class);
+        assertThat(holder.outcome()).succeedsWithin(Duration.ofSeconds(10)).isEqualTo(new LockOutcome.Lost<>());
         await().atMost(Duration.ofSeconds(10))
                 .untilAsserted(() -> assertThat(lockAndUnlock(b, key)).isEqualTo(new LockOutcome.Completed<>(key)));
     }
@@ -608,8 +623,7 @@ class R2dbcLockManagerTest {
         var workRan = new AtomicBoolean();
         lockManager.close();
 
-        assertThatThrownBy(() -> await(lockManager.tryWithLock(key, _ -> Mono.fromRunnable(() -> workRan.set(true)))))
-                .isInstanceOf(LockFailedException.class)
+        assertThat(failure(await(lockManager.tryWithLock(key, _ -> Mono.fromRunnable(() -> workRan.set(true))))))
                 .hasRootCauseInstanceOf(LockSession.SessionFinishedException.class);
 
         assertThat(workRan).isFalse();
@@ -651,7 +665,7 @@ class R2dbcLockManagerTest {
         var key = newKey();
 
         // the token is issued after pg_try_advisory_lock, whose session lock survives the failed statement
-        assertThatThrownBy(() -> lockAndUnlock(a, key)).isInstanceOf(LockFailedException.class);
+        assertThat(failure(lockAndUnlock(a, key))).isNotNull();
 
         assertThat(lockAndUnlock(b, key)).isEqualTo(new LockOutcome.Completed<>(key));
         assertThat(lockAndUnlock(a, key)).isEqualTo(new LockOutcome.Completed<>(key));
@@ -675,7 +689,7 @@ class R2dbcLockManagerTest {
             var lockManager = lockManager(firstStatementWithoutRow(TestPostgres.connectionFactory(), sql), settings("A"));
             var key = newKey();
 
-            assertThatThrownBy(() -> lockAndUnlock(lockManager, key)).isInstanceOf(LockFailedException.class);
+            assertThat(failure(lockAndUnlock(lockManager, key))).isNotNull();
 
             assertThat(lockAndUnlock(lockManager, key)).isEqualTo(new LockOutcome.Completed<>(key));
         }
@@ -810,6 +824,16 @@ class R2dbcLockManagerTest {
 
     private static LockManagerSettings.Builder settings(String applicationName) {
         return LockManagerSettings.builder().applicationName(applicationName);
+    }
+
+    /** The error of a {@link LockOutcome.Failed}, fails for other outcomes. */
+    private static LockFailedException failure(LockOutcome<?> outcome) {
+        assertThat(outcome).isInstanceOf(LockOutcome.Failed.class);
+        return ((LockOutcome.Failed<?>) outcome).error();
+    }
+
+    private static <T> Mono<LockOutcome<T>> lostAsError(LockOutcome<T> outcome) {
+        return outcome instanceof LockOutcome.Lost<T> ? Mono.error(new IllegalStateException("lost")) : Mono.just(outcome);
     }
 
     /** Holds the lock of {@code key} until {@link Holder#release()}. */

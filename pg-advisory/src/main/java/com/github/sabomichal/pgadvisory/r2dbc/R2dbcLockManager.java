@@ -1,7 +1,6 @@
 package com.github.sabomichal.pgadvisory.r2dbc;
 
 import com.github.sabomichal.pgadvisory.LockFailedException;
-import com.github.sabomichal.pgadvisory.LockLostException;
 import com.github.sabomichal.pgadvisory.LockManager;
 import com.github.sabomichal.pgadvisory.LockManagerListener;
 import com.github.sabomichal.pgadvisory.LockManagerSettings;
@@ -40,7 +39,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
 
     /**
      * Apart from the work: the shared {@code boundedElastic()} may reuse the thread of cancelled work that still blocks,
-     * the {@link LockLostException} would then wait for that work.
+     * the {@link LockOutcome.Lost} would then wait for that work.
      */
     private static final Scheduler OUTCOME_SCHEDULER = Schedulers.newBoundedElastic(
             Schedulers.DEFAULT_BOUNDED_ELASTIC_SIZE, Schedulers.DEFAULT_BOUNDED_ELASTIC_QUEUESIZE, "pg-advisory-outcome", 60, true);
@@ -87,20 +86,33 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
     @Override
     public <T> Mono<LockOutcome<T>> tryWithLock(String key, Function<LockHandle, Mono<T>> work) {
         return Mono.usingWhen(
-                        Mono.defer(() -> lock(key)),
+                        Mono.defer(() -> lock(key))
+                                // only here, a LockFailedException thrown by the work is an error of the work
+                                .onErrorResume(LockFailedException.class, error -> Mono.just(new LockAttempt.Failed(error))),
                         attempt -> switch (attempt) {
                             case LockAttempt.Locked(var handle, _, var session) -> cancelWhenLockLost(session, handle, work)
-                                    .contextWrite(context -> context.put(LockHandle.class, handle))
-                                    .<LockOutcome<T>>map(LockOutcome.Completed::new)
-                                    .defaultIfEmpty(new LockOutcome.Completed<>(null));
-                            case LockAttempt.NoToken(_, var error, _) -> Mono.error(error);
+                                    .contextWrite(context -> context.put(LockHandle.class, handle));
+                            case LockAttempt.NoToken(_, var error, _) -> Mono.just(new LockOutcome.Failed<T>(error));
+                            case LockAttempt.Failed(var error) -> Mono.just(new LockOutcome.Failed<T>(error));
                             case LockAttempt.Busy(var sameInstance) -> Mono.just(new LockOutcome.Busy<T>(sameInstance));
                         },
                         attempt -> switch (attempt) {
                             case LockAttempt.Locked locked -> unlock(locked);
                             case LockAttempt.NoToken noToken -> release(noToken.session(), noToken.key());
-                            case LockAttempt.Busy _ -> Mono.empty();
+                            case LockAttempt.Failed _, LockAttempt.Busy _ -> Mono.<Void>empty();
                         })
+                .doOnNext(outcome -> {
+                    switch (outcome) {
+                        case LockOutcome.Failed<T>(var error) -> {
+                            log.warn("[{}] {}: {}", settings.applicationName(), error.getMessage(), String.valueOf(error.getCause()));
+                            checkConnectionOnError(session, error);
+                        }
+                        case LockOutcome.Lost<T> _ ->
+                                log.warn("[{}] Lost the lock of key=[{}], its work was cancelled", settings.applicationName(), key);
+                        case LockOutcome.Completed<T> _, LockOutcome.Busy<T> _ -> {
+                        }
+                    }
+                })
                 .doOnError(t -> checkConnectionOnError(session, t))
                 // a blocking caller would block the thread of the lock connection
                 .publishOn(OUTCOME_SCHEDULER);
@@ -123,16 +135,17 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
     }
 
     /**
-     * Fails with {@link LockLostException} and cancels {@code work} when {@code session} ends, does not start it when the
+     * Ends with {@link LockOutcome.Lost} and cancels {@code work} when {@code session} ends, does not start it when the
      * session has ended already.
      */
-    private static <T> Mono<T> cancelWhenLockLost(LockSession session, DefaultLockHandle handle, Function<LockHandle, Mono<T>> work) {
-        Mono<T> lockLost = session.sessionFinished()
-                .then(Mono.error(() -> new LockLostException("Lost the lock of key=[" + handle.key() + "], its work was cancelled")));
+    private static <T> Mono<LockOutcome<T>> cancelWhenLockLost(LockSession session, DefaultLockHandle handle, Function<LockHandle, Mono<T>> work) {
+        Mono<LockOutcome<T>> lockLost = session.sessionFinished().then(Mono.just(new LockOutcome.Lost<>()));
         var runningWork = Mono.defer(() -> work.apply(handle))
                 // blocking work would block the thread of the lock connection
                 .subscribeOn(Schedulers.boundedElastic())
-                .doOnCancel(handle::cancelWork);
+                .doOnCancel(handle::cancelWork)
+                .<LockOutcome<T>>map(LockOutcome.Completed::new)
+                .defaultIfEmpty(new LockOutcome.Completed<>(null));
         // the first one to signal wins and Reactor cancels the other one: this is where lost work gets its cancel signal
         return Mono.firstWithSignal(lockLost, runningWork);
     }
@@ -166,7 +179,8 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
                                 .flatMap(acquired -> acquired
                                         ? dao.nextFencingToken(connection, key)
                                         .map(token -> locked(key, token, started, session))
-                                        // not an error: the held lock is released after this task, like any other
+                                        // the lock is held, but issuing its fencing token failed: return a value,
+                                        // usingWhen would not release the lock after an error
                                         .onErrorResume(error -> Mono.just(noToken(key, error, started, session)))
                                         : Mono.just(busy(key, started))))
                         .transform(session::resetOnTimeout)
@@ -190,7 +204,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
             case LockAttempt.NoToken noToken -> {
                 release(noToken.session(), noToken.key()).subscribe();
             }
-            case LockAttempt.Busy _ -> {
+            case LockAttempt.Failed _, LockAttempt.Busy _ -> {
             }
         }
     }
@@ -315,7 +329,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
     }
 
     /**
-     * Result of {@link #lock}: locked, locked without a fencing token, or busy.
+     * Result of {@link #lock}: locked, locked without a fencing token, not locked because of an error, or busy.
      */
     private sealed interface LockAttempt {
 
@@ -327,10 +341,16 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
         }
 
         /**
-         * Locked, but without a fencing token. The work does not run, {@code tryWithLock} fails with {@code error} once
+         * Locked, but without a fencing token. The work does not run, {@code tryWithLock} returns {@code error} once
          * the lock is released.
          */
         record NoToken(String key, LockFailedException error, LockSession session) implements LockAttempt {
+        }
+
+        /**
+         * Not locked because of {@code error}. Nothing to release.
+         */
+        record Failed(LockFailedException error) implements LockAttempt {
         }
 
         /**
