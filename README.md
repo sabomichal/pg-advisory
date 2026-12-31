@@ -266,6 +266,9 @@ the queue, means a broken connection. A broken connection is re-created, which d
 [Lost lock](#lost-lock). The operations still queued for it end with it: a
 lock fails with `LockFailedException`, an unlock has nothing left to release.
 
+A failed connect is not a reset, no lock was lost: the lock fails with `LockFailedException` and the next
+lock or heartbeat connects again.
+
 A lock that only waits for another client's uncommitted row of its key is ended by PostgreSQL after
 `lock-wait-timeout`: it fails with `LockFailedException`, the connection and its other locks stay.
 `lock-wait-timeout` must therefore be shorter than `connection-liveness-timeout`.
@@ -287,8 +290,6 @@ the `LockManager`: Spring closes beans in the reverse order of their creation.
   and another instance can take over, while work of this instance may still be running and committing
   until the heartbeat notices it and the work is cancelled. The library issues the fencing token, the target of a write has to check
   it, see [Fencing token](#fencing-token).
-- Known weaknesses of the current implementation, e.g. a failed connect is reported as a reset, and how
-  they are going to be fixed step by step: see [ROADMAP.md](ROADMAP.md).
 - The lock connection must reach PostgreSQL directly or through a pooler in session mode, and must
   not come from a pool. `idle_session_timeout` of the database must be longer than `heartbeat-interval`.
 
