@@ -66,7 +66,7 @@ public record LockManagerSettings(
 
     /**
      * Starts from the defaults: table {@code advisory_lock}, application name {@code pg-advisory}, no auto-create,
-     * 30s shutdown lock timeout, a heartbeat every 1s with a 5s timeout, a 5s lock wait timeout, a 7s operation
+     * 30s shutdown lock timeout, a heartbeat every 1s with a 30s timeout, a 5s lock wait timeout, a 30s operation
      * timeout, and a failed unlock repeated after 100ms, backing off up to 5s.
      */
     public static Builder builder() {
@@ -83,9 +83,9 @@ public record LockManagerSettings(
         private boolean autoCreateSchema;
         private Duration shutdownLockTimeout = Duration.ofSeconds(30);
         private Duration heartbeatInterval = Duration.ofSeconds(1);
-        private Duration heartbeatTimeout = Duration.ofSeconds(5);
+        private Duration heartbeatTimeout = Duration.ofSeconds(30);
         private Duration lockWaitTimeout = Duration.ofSeconds(5);
-        private Duration operationTimeout = Duration.ofSeconds(7);
+        private Duration operationTimeout = Duration.ofSeconds(30);
         private Duration unlockRetryMinBackoff = Duration.ofMillis(100);
         private Duration unlockRetryMaxBackoff = Duration.ofSeconds(5);
 

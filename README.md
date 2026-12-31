@@ -192,9 +192,9 @@ All under `pg-advisory`.
 | `schema.auto-create`                    | `false`              | Creates the lock table on start when it does not exist.                   |
 | `shutdown-lock-timeout`                 | `30s`                | How long closing waits for the queued operations, then it closes anyway.  |
 | `heartbeat-interval`                    | `1s`                 | How often the lock connection is validated, a broken one is re-created.   |
-| `heartbeat-timeout`                     | `5s`                 | How long a validation may take, then the connection counts as broken.     |
+| `heartbeat-timeout`                     | `30s`                | How long a validation may take, then the connection counts as broken.     |
 | `lock-wait-timeout`                     | `5s`                 | How long a lock waits for an uncommitted row of its key, then it fails.   |
-| `operation-timeout`                     | `7s`                 | How long an operation may take, then the connection counts as broken.     |
+| `operation-timeout`                     | `30s`                | How long an operation may take, then the connection counts as broken.     |
 | `unlock-retry-min-backoff`              | `100ms`              | First delay before a failed unlock is repeated.                           |
 | `unlock-retry-max-backoff`              | `5s`                 | Longest delay between the repeats of a failed unlock.                     |
 | `r2dbc.url` / `username` / `password`   | *(`spring.r2dbc.*`)* | Dedicated, unpooled lock connection.                                      |
@@ -230,6 +230,9 @@ unlock has nothing left to release.
 A lock that only waits for another client's uncommitted row of its key is ended by PostgreSQL after
 `lock-wait-timeout`: it fails with `LockFailedException`, the connection and its other locks stay.
 `lock-wait-timeout` must therefore be shorter than `operation-timeout`.
+
+Neither timeout limits the work under a lock. Lower `heartbeat-timeout` and `operation-timeout` notice an
+outage sooner, but a short network stall then costs running work its locks.
 
 ## Limitations
 
