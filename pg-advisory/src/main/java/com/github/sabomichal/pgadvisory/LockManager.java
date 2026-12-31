@@ -1,5 +1,6 @@
 package com.github.sabomichal.pgadvisory;
 
+import org.jspecify.annotations.Nullable;
 import reactor.core.publisher.Mono;
 
 import java.util.function.Consumer;
@@ -11,9 +12,9 @@ import java.util.function.Function;
 public interface LockManager {
 
     /**
-     * Locks {@code key} without waiting, runs {@code work} and unlocks, completes only after the lock is released. Empty
-     * when the work completes empty. {@link LockFailedException}: not locked because of an error, the work did not run.
-     * Errors of the work pass unchanged.
+     * Locks {@code key} without waiting, runs {@code work} and unlocks, completes only after the lock is released. Never
+     * empty. {@link LockFailedException}: not locked because of an error, the work did not run. Errors of the work pass
+     * unchanged.
      */
     <T> Mono<LockOutcome<T>> tryWithLock(
             String key, Function<LockHandle, Mono<T>> work
@@ -32,9 +33,9 @@ public interface LockManager {
     sealed interface LockOutcome<T> {
 
         /**
-         * The work finished under the lock with {@code value}.
+         * The work finished under the lock with {@code value}, {@code null} when it completed empty.
          */
-        record Completed<T>(T value) implements LockOutcome<T> {
+        record Completed<T>(@Nullable T value) implements LockOutcome<T> {
         }
 
         /**
