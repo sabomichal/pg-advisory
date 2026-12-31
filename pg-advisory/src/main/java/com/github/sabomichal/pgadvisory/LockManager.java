@@ -26,6 +26,7 @@ public interface LockManager {
 
     /**
      * Like {@link #tryWithLock(String, Function)}, with callbacks right around {@code work}, not called when busy.
+     * The callbacks must not block, they may run on the thread of the lock connection.
      */
     <T> Mono<LockOutcome<T>> tryWithLock(
             String key, Consumer<LockHandle> onLock, Consumer<LockHandle> onFinally, Function<LockHandle, Mono<T>> work
