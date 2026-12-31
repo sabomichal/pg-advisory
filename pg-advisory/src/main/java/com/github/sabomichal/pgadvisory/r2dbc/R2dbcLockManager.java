@@ -1,6 +1,7 @@
 package com.github.sabomichal.pgadvisory.r2dbc;
 
 import com.github.sabomichal.pgadvisory.LockFailedException;
+import com.github.sabomichal.pgadvisory.LockLostException;
 import com.github.sabomichal.pgadvisory.LockManager;
 import com.github.sabomichal.pgadvisory.LockManagerListener;
 import com.github.sabomichal.pgadvisory.LockManagerSettings;
@@ -11,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
+import reactor.core.scheduler.Schedulers;
 import reactor.util.retry.Retry;
 
 import java.time.Duration;
@@ -81,7 +83,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
         return Mono.usingWhen(
                         Mono.defer(() -> lock(key)),
                         attempt -> switch (attempt) {
-                            case LockAttempt.Locked(var handle, _, _) -> Mono.defer(() -> work.apply(handle))
+                            case LockAttempt.Locked(var handle, _, var session) -> cancelWhenLockLost(session, handle, work)
                                     .contextWrite(context -> context.put(LockHandle.CONTEXT_KEY, handle))
                                     .doFirst(() -> onLock.accept(handle))
                                     .doFinally(_ -> onFinally.accept(handle))
@@ -100,7 +102,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
 
     /**
      * Rejects new locks, waits for running work and its unlocks up to the shutdown lock timeout, then closes the lock
-     * connection, releasing the locks of work still running. Keeps waiting when interrupted, the thread stays interrupted.
+     * connection and cancels work still running. Keeps waiting when interrupted, the thread stays interrupted.
      */
     @Override
     public void close() {
@@ -123,6 +125,21 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
         return Mono.usingWhen(connectionFactory.create(),
                 connection -> dao.ensureTable(connection, settings.autoCreateSchema()),
                 Connection::close);
+    }
+
+    /**
+     * Fails with {@link LockLostException} and cancels {@code work} when {@code session} ends, does not start it when the
+     * session has ended already.
+     */
+    private static <T> Mono<T> cancelWhenLockLost(LockSession session, DefaultLockHandle handle, Function<LockHandle, Mono<T>> work) {
+        Mono<T> lockLost = session.sessionFinished()
+                .then(Mono.error(() -> new LockLostException("Lost the lock of key=[" + handle.key() + "], its work was cancelled")));
+        var runningWork = Mono.defer(() -> work.apply(handle))
+                // blocking work would block the thread of the lock connection
+                .subscribeOn(Schedulers.boundedElastic())
+                .doOnCancel(handle::cancelWork);
+        // the first one to signal wins and Reactor cancels the other one: this is where lost work gets its cancel signal
+        return Mono.firstWithSignal(lockLost, runningWork);
     }
 
     private Mono<LockAttempt> lock(String key) {
@@ -266,7 +283,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
 
     private void replaceSession() {
         log.warn("[{}] Lock connection is broken, re-creating it, all its locks are lost", settings.applicationName());
-        // running work keeps its key registered, otherwise this instance could lock the key again next to it
+        // running work is cancelled after this, its key stays registered until then
         notifyListeners(LockManagerListener::onConnectionReset);
         var nextSession = createSession();
         session = nextSession;
@@ -307,7 +324,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
          * {@code lockedNanos} from {@link System#nanoTime()} for the hold time, {@code session} holds the lock and alone
          * can release it.
          */
-        record Locked(LockHandle handle, long lockedNanos, LockSession session) implements LockAttempt {
+        record Locked(DefaultLockHandle handle, long lockedNanos, LockSession session) implements LockAttempt {
         }
 
         /**
