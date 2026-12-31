@@ -193,7 +193,7 @@ All under `pg-advisory`.
 | `shutdown-lock-timeout`                 | `30s`                | How long closing waits for the queued operations, then it closes anyway.  |
 | `heartbeat-interval`                    | `1s`                 | How often the lock connection is validated, a broken one is re-created.   |
 | `lock-wait-timeout`                     | `5s`                 | How long a lock waits for an uncommitted row of its key, then it fails.   |
-| `db-response-timeout`                   | `30s`                | How long the database may take to answer, else the connection is broken.  |
+| `connection-liveness-timeout`           | `30s`                | How long a heartbeat, lock or unlock may go unanswered, see below.        |
 | `unlock-retry-min-backoff`              | `100ms`              | First delay before a failed unlock is repeated.                           |
 | `unlock-retry-max-backoff`              | `5s`                 | Longest delay between the repeats of a failed unlock.                     |
 | `r2dbc.url` / `username` / `password`   | *(`spring.r2dbc.*`)* | Dedicated, unpooled lock connection.                                      |
@@ -220,16 +220,16 @@ with a backoff, each time at the end of the queue, so that other locks go on, an
 until it succeeds. The lock connection serves one operation at a time, the others wait in a FIFO queue.
 
 A heartbeat validates the lock connection every `heartbeat-interval`, through the same queue. A
-validation or any other operation not answered within `db-response-timeout`, not counting its time in
+heartbeat, lock or unlock not answered within `connection-liveness-timeout`, not counting its time in
 the queue, means a broken connection. A broken connection is re-created, which drops its locks, and
 `LockManagerListener.onConnectionReset` is called. The operations still queued for it end with it: a
 lock fails with `LockFailedException`, an unlock has nothing left to release.
 
 A lock that only waits for another client's uncommitted row of its key is ended by PostgreSQL after
 `lock-wait-timeout`: it fails with `LockFailedException`, the connection and its other locks stay.
-`lock-wait-timeout` must therefore be shorter than `db-response-timeout`.
+`lock-wait-timeout` must therefore be shorter than `connection-liveness-timeout`.
 
-Neither timeout limits the work under a lock. A lower `db-response-timeout` notices an outage sooner,
+Neither timeout limits the work under a lock. A lower `connection-liveness-timeout` notices an outage sooner,
 but a short network stall then costs running work its locks.
 
 ## Limitations
