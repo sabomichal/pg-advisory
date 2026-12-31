@@ -5,13 +5,13 @@
     <modelVersion>4.0.0</modelVersion>
 
     <groupId>com.github.sabomichal</groupId>
-    <artifactId>pg-advisory-parent</artifactId>
+    <artifactId>pg-fence-parent</artifactId>
     <version>0-SNAPSHOT</version>
     <packaging>pom</packaging>
 
-    <name>pg-advisory-parent</name>
+    <name>pg-fence-parent</name>
     <description>Distributed locks on PostgreSQL session advisory locks, for R2DBC, Reactor and Spring Boot</description>
-    <url>https://github.com/sabomichal/pg-advisory</url>
+    <url>https://github.com/sabomichal/pg-fence</url>
     <inceptionYear>2026</inceptionYear>
 
     <licenses>
@@ -31,23 +31,23 @@
     </developers>
 
     <modules>
-        <module>pg-advisory</module>
-        <module>pg-advisory-spring-boot</module>
-        <module>pg-advisory-spring-boot-starter</module>
+        <module>pg-fence</module>
+        <module>pg-fence-spring-boot</module>
+        <module>pg-fence-spring-boot-starter</module>
     </modules>
 
     <scm child.scm.connection.inherit.append.path="false"
          child.scm.developerConnection.inherit.append.path="false"
          child.scm.url.inherit.append.path="false">
-        <connection>scm:git:https://github.com/sabomichal/pg-advisory.git</connection>
-        <developerConnection>scm:git:git@github.com:sabomichal/pg-advisory.git</developerConnection>
-        <url>https://github.com/sabomichal/pg-advisory</url>
+        <connection>scm:git:https://github.com/sabomichal/pg-fence.git</connection>
+        <developerConnection>scm:git:git@github.com:sabomichal/pg-fence.git</developerConnection>
+        <url>https://github.com/sabomichal/pg-fence</url>
         <tag>HEAD</tag>
     </scm>
 
     <issueManagement>
         <system>GitHub</system>
-        <url>https://github.com/sabomichal/pg-advisory/issues</url>
+        <url>https://github.com/sabomichal/pg-fence/issues</url>
     </issueManagement>
 
     <properties>
@@ -65,18 +65,18 @@
         <dependencies>
             <dependency>
                 <groupId>com.github.sabomichal</groupId>
-                <artifactId>pg-advisory</artifactId>
+                <artifactId>pg-fence</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.github.sabomichal</groupId>
-                <artifactId>pg-advisory</artifactId>
+                <artifactId>pg-fence</artifactId>
                 <version>${project.version}</version>
                 <type>test-jar</type>
             </dependency>
             <dependency>
                 <groupId>com.github.sabomichal</groupId>
-                <artifactId>pg-advisory-spring-boot</artifactId>
+                <artifactId>pg-fence-spring-boot</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
