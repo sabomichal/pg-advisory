@@ -43,7 +43,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
     private final Set<String> currentlyProcessingLocks = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean closed = new AtomicBoolean();
     /** Completes once closed and no key is processed. */
-    private final Sinks.Empty<Void> workDone = Sinks.empty();
+    private final Sinks.Empty<Void> allLocksReleased = Sinks.empty();
 
     private volatile LockSession session;
 
@@ -107,8 +107,8 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
-        completeWhenWorkDone();
-        session.close(workDone.asMono())
+        signalWhenAllLocksReleased();
+        session.close(allLocksReleased.asMono())
                 .toFuture()
                 // unlike block(), join() keeps waiting when interrupted
                 .join();
@@ -236,12 +236,12 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
 
     private void keyDone(String key) {
         currentlyProcessingLocks.remove(key);
-        completeWhenWorkDone();
+        signalWhenAllLocksReleased();
     }
 
-    private void completeWhenWorkDone() {
+    private void signalWhenAllLocksReleased() {
         if (closed.get() && currentlyProcessingLocks.isEmpty()) {
-            workDone.tryEmitEmpty();
+            allLocksReleased.tryEmitEmpty();
         }
     }
 
