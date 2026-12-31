@@ -63,5 +63,8 @@ class MicrometerLockManagerListenerTest {
     }
 
     private record Handle(String key, long fencingToken) implements LockHandle {
+        @Override
+        public void onCancel(CancelCallback callback) {
+        }
     }
 }
