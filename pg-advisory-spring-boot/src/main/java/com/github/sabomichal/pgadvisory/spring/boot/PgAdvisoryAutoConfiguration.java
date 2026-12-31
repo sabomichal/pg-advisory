@@ -22,6 +22,8 @@ import org.springframework.boot.r2dbc.autoconfigure.ConnectionFactoryOptionsBuil
 import org.springframework.boot.r2dbc.autoconfigure.R2dbcAutoConfiguration;
 import org.springframework.boot.r2dbc.autoconfigure.R2dbcConnectionDetails;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
@@ -45,6 +47,11 @@ public class PgAdvisoryAutoConfiguration {
     public R2dbcLockManager lockManager(PgAdvisoryLockConnectionFactory lockConnectionFactory, LockManagerSettings settings,
                                         ObjectProvider<LockManagerListener> listeners) {
         return R2dbcLockManager.create(lockConnectionFactory.connectionFactory(), settings, listeners.orderedStream().toList()).block();
+    }
+
+    @Bean
+    LockManagerShutdown pgAdvisoryLockManagerShutdown(R2dbcLockManager lockManager, ConfigurableApplicationContext context) {
+        return new LockManagerShutdown(lockManager, context);
     }
 
     /** From the {@code pg-advisory.*} properties. */
@@ -114,6 +121,36 @@ public class PgAdvisoryAutoConfiguration {
         @ConditionalOnMissingBean
         MicrometerLockManagerListener pgAdvisoryMetricsListener(MeterRegistry registry) {
             return new MicrometerLockManagerListener(registry);
+        }
+    }
+
+    /**
+     * Closes the lock manager before Spring destroys any bean, so that running work can still use e.g. the application's
+     * connection pool.
+     */
+    record LockManagerShutdown(R2dbcLockManager lockManager, ConfigurableApplicationContext context) implements SmartLifecycle {
+
+        @Override
+        public void start() {
+        }
+
+        @Override
+        public void stop() {
+            // a context that is only stopped may start again, a closed lock manager can not
+            if (context.isClosed()) {
+                lockManager.close();
+            }
+        }
+
+        @Override
+        public boolean isRunning() {
+            return true;
+        }
+
+        /** After the web server and message listeners (high phases), before e.g. Redis connections (phase 0). */
+        @Override
+        public int getPhase() {
+            return 1;
         }
     }
 

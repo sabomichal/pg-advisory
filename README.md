@@ -290,9 +290,8 @@ Closing the lock manager rejects new locks and waits for running work and its un
 `shutdown-grace-period`. Work still running then loses its locks and is cancelled. Keep the timeout shorter than the time the environment gives the process to stop, e.g.
 30 s by default in Kubernetes.
 
-Spring may close the application's connection pool before the lock manager, and running work then fails on
-its next query. A bean that gets both injected in the constructor should take the `ConnectionFactory` before
-the `LockManager`: Spring closes beans in the reverse order of their creation.
+With the Spring Boot starter this happens before Spring destroys any bean, so running work can still use
+the application's connection pool.
 
 ## Limitations
 
