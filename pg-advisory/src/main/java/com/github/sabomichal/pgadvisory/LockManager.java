@@ -17,7 +17,8 @@ public interface LockManager {
      * {@link LockHandle#onCancel}. Errors of the work pass unchanged.
      * <p>
      * The work starts on {@code Schedulers.boundedElastic()}, so it may block. Use {@code subscribeOn} in the work for
-     * another scheduler. The outcome or error arrives on a virtual thread, so the code that handles it may block too.
+     * another scheduler. The outcome or error arrives on a separate bounded elastic scheduler, so the code that
+     * handles it may block too.
      */
     <T> Mono<LockOutcome<T>> tryWithLock(String key, Function<LockHandle, Mono<T>> work);
 

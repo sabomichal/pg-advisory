@@ -107,7 +107,8 @@ connection is re-created, and `tryWithLock` completes only then.
 The work gets a `LockManager.LockHandle` with the key and the fencing token of the lock. The handle is also in
 the Reactor context of the work, so code deep inside it finds the lock with `LockHandle.current()`.
 
-The outcome or error of `tryWithLock` arrives on a virtual thread, so the code that handles it may block.
+The outcome or error of `tryWithLock` arrives on a bounded elastic scheduler of its own, separate from the
+work, so the code that handles it may block.
 
 The work starts on `Schedulers.boundedElastic()`, so it may block too, e.g. on JDBC. By default that scheduler has 10
 threads per CPU core, more blocking work at once waits for a thread with its key locked already. To run the
