@@ -10,6 +10,7 @@ import com.github.sabomichal.pgadvisory.micrometer.MicrometerLockManagerListener
 import com.github.sabomichal.pgadvisory.r2dbc.R2dbcLockManager;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.r2dbc.spi.Connection;
 import io.r2dbc.spi.ConnectionFactory;
 import io.r2dbc.spi.Option;
 import org.junit.jupiter.api.Test;
@@ -29,10 +30,12 @@ import reactor.core.publisher.Mono;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static com.github.sabomichal.pgadvisory.TestPostgres.await;
 import static com.github.sabomichal.pgadvisory.TestPostgres.execute;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class PgAdvisoryAutoConfigurationTest {
@@ -168,6 +171,52 @@ class PgAdvisoryAutoConfigurationTest {
 
             assertThat(lockAndUnlock(context.getBean(LockManager.class), key)).isEqualTo(new LockOutcome.Completed<>(key));
         });
+    }
+
+    @Test
+    void runningWorkCanUseTheApplicationsPoolOnShutdown() {
+        runner.withUserConfiguration(LockManagerBeforePool.class).run(context -> {
+            var lockManager = context.getBean(LockManager.class);
+            var pool = context.getBean(ConnectionFactory.class);
+            var started = new CompletableFuture<Void>();
+            var shuttingDown = new CompletableFuture<Void>();
+            var outcome = lockManager.tryWithLock(UUID.randomUUID().toString(), _ -> {
+                started.complete(null);
+                return Mono.fromFuture(shuttingDown)
+                        .then(Mono.usingWhen(pool.create(), connection -> execute(connection, "SELECT 1"), Connection::close));
+            }).toFuture();
+            started.get(30, SECONDS);
+
+            var closed = CompletableFuture.runAsync(context::close);
+            // rejects new locks as soon as it waits for running work
+            await(lockManager.tryWithLock(UUID.randomUUID().toString(), _ -> Mono.empty())
+                    .repeat()
+                    .takeUntil(LockOutcome.Failed.class::isInstance)
+                    .then());
+            shuttingDown.complete(null);
+
+            assertThat(outcome.get(30, SECONDS)).isEqualTo(new LockOutcome.Completed<>(1L));
+            closed.get(30, SECONDS);
+        });
+    }
+
+    @Test
+    void worksAfterTheContextIsStoppedAndStartedAgain() {
+        runner.run(context -> {
+            context.stop();
+            context.start();
+            var key = UUID.randomUUID().toString();
+
+            assertThat(lockAndUnlock(context.getBean(LockManager.class), key)).isEqualTo(new LockOutcome.Completed<>(key));
+        });
+    }
+
+    /** Creates the lock manager before the pool, so Spring destroys the pool first. */
+    @Configuration(proxyBeanMethods = false)
+    static class LockManagerBeforePool {
+
+        LockManagerBeforePool(LockManager lockManager, ConnectionFactory pool) {
+        }
     }
 
     @Configuration(proxyBeanMethods = false)
