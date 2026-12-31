@@ -290,7 +290,6 @@ the `LockManager`: Spring closes beans in the reverse order of their creation.
   and another instance can take over, while work of this instance may still be running and committing
   until the heartbeat notices it and the work is cancelled. The library issues the fencing token, the target of a write has to check
   it, see [Fencing token](#fencing-token).
-- What is left out on purpose: see [ROADMAP.md](ROADMAP.md).
 - The lock connection must reach PostgreSQL directly or through a pooler in session mode, and must
   not come from a pool. `idle_session_timeout` of the database must be longer than `heartbeat-interval`.
 
