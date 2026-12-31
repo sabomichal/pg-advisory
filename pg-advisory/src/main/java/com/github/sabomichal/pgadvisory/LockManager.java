@@ -17,8 +17,8 @@ public interface LockManager {
      * the lock was lost and the running work got a reactive cancel signal. That does not stop blocking code, see
      * {@link LockHandle#onCancel}. Errors of the work pass unchanged.
      * <p>
-     * Blocking code must run on its own scheduler, e.g. by {@code subscribeOn(Schedulers.boundedElastic())}, otherwise it
-     * blocks the lock connection.
+     * The work starts on {@code Schedulers.boundedElastic()}, so it may block. Use {@code subscribeOn} in the work for
+     * another scheduler.
      */
     <T> Mono<LockOutcome<T>> tryWithLock(
             String key, Function<LockHandle, Mono<T>> work
