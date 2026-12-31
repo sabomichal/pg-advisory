@@ -77,28 +77,24 @@ records metrics, see [Observability](#observability).
 ```java
 var connectionFactory = ConnectionFactories.get("r2dbc:postgresql://user:password@localhost/app");  // unpooled
 var settings = LockManagerSettings.builder().autoCreateSchema(true).build();
-R2dbcLockManager.ensureTable(connectionFactory, settings).block();
-var lockManager = new R2dbcLockManager(connectionFactory, settings,
-        List.of(new MicrometerLockManagerListener(meterRegistry)));                               // optional
+var lockManager = R2dbcLockManager.create(connectionFactory, settings,
+        List.of(new MicrometerLockManagerListener(meterRegistry))).block();                       // listeners, may be empty
 // ...
 lockManager.close();
 ```
+
+`create` verifies the lock table and fails when it is missing, unless `autoCreateSchema` is set.
 
 In a Spring application without Boot, return it from a `@Bean` method; Spring closes it on shutdown.
 
 ## API
 
-| Method                                      | Does                                                                        |
-|---------------------------------------------|-----------------------------------------------------------------------------|
-| `tryWithLock(key, work)`                    | Locks `key` without waiting, runs `work`, unlocks; returns a `LockOutcome`. |
-| `tryWithLock(key, onLock, onFinally, work)` | The same, with callbacks right before and after `work`.                     |
-
-`tryWithLock` returns a sealed `LockManager.LockOutcome`:
+`tryWithLock(key, work)` locks `key` without waiting, runs `work` and unlocks. It returns a sealed `LockManager.LockOutcome`:
 
 - `Completed(value)`: the work finished with `value` while the lock was held. `value` is
   `null` when the work completed empty, e.g. a `Mono<Void>`.
 - `Busy(sameInstance)`: the key is locked, by this instance when `sameInstance`, otherwise by another
-  one; the work did not run and the callbacks were not called.
+  one; the work did not run.
 
 It fails with `LockFailedException` when the key could not be locked because of an error, e.g. the
 database is unreachable, the lock manager is closed, or the fencing token could not be issued (the
@@ -108,10 +104,12 @@ the work are propagated unchanged. A failed unlock does not fail it: the unlock 
 backoff from `unlock-retry-min-backoff` up to `unlock-retry-max-backoff` until it succeeds or the lock
 connection is re-created, and `tryWithLock` completes only then.
 
-The work and the callbacks get a `LockManager.LockHandle` with the key and the fencing token of the lock. The handle is also in
+The work gets a `LockManager.LockHandle` with the key and the fencing token of the lock. The handle is also in
 the Reactor context of the work, so code deep inside it finds the lock with `LockHandle.current()`.
 
-The work starts on `Schedulers.boundedElastic()`, so it may block, e.g. on JDBC. By default that scheduler has 10
+The outcome or error of `tryWithLock` arrives on a virtual thread, so the code that handles it may block.
+
+The work starts on `Schedulers.boundedElastic()`, so it may block too, e.g. on JDBC. By default that scheduler has 10
 threads per CPU core, more blocking work at once waits for a thread with its key locked already. To run the
 work on other threads, use `subscribeOn` in it:
 
@@ -217,7 +215,7 @@ With Spring Boot every `LockManagerListener` bean is registered, and the auto-co
 | `pg.advisory.locks.held`        | gauge   | Locks held now.                                                                                     |
 | `pg.advisory.connection.resets` | counter | Re-creations of a broken lock connection.                                                           |
 
-Without Spring Boot, pass a `MicrometerLockManagerListener` to the constructor. `micrometer-core` is an
+Without Spring Boot, pass a `MicrometerLockManagerListener` to `R2dbcLockManager.create`. `micrometer-core` is an
 optional dependency.
 
 ## Properties

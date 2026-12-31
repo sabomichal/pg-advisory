@@ -61,7 +61,7 @@ public class R2dbcLockManagerBenchmark {
         // logging of every statement would distort the measurement
         ((Logger) LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME)).setLevel(Level.WARN);
         lockManager = new R2dbcLockManager(TestPostgres.connectionFactory(),
-                LockManagerSettings.builder().applicationName("pg-advisory-benchmark").build());
+                LockManagerSettings.builder().applicationName("pg-advisory-benchmark").build(), List.of());
     }
 
     @TearDown
