@@ -16,11 +16,10 @@ import java.time.Duration;
  * @param shutdownLockTimeout   How long closing the lock manager waits for the queued operations, then it closes the
  *                              lock connection anyway.
  * @param heartbeatInterval     How often the lock connection is validated, a broken one is re-created.
- * @param heartbeatTimeout      How long a validation of the lock connection may take, then it counts as broken.
  * @param lockWaitTimeout       How long PostgreSQL lets a lock wait for another client's uncommitted row of the key,
- *                              then the lock fails. Must be shorter than operation-timeout.
- * @param operationTimeout      How long an operation on the lock connection may take, without its time in the queue,
- *                              then the connection counts as broken.
+ *                              then the lock fails. Must be shorter than db-response-timeout.
+ * @param dbResponseTimeout     How long the database may take to answer an operation on the lock connection, then the
+ *                              connection counts as broken. Does not limit the work under a lock.
  * @param unlockRetryMinBackoff First delay before a failed unlock is repeated.
  * @param unlockRetryMaxBackoff Longest delay between the repeats of a failed unlock.
  * @param schema                Lock table schema.
@@ -33,9 +32,8 @@ public record PgAdvisoryProperties(
         @DefaultValue("pg-advisory") String applicationName,
         @DefaultValue("30s") Duration shutdownLockTimeout,
         @DefaultValue("1s") Duration heartbeatInterval,
-        @DefaultValue("30s") Duration heartbeatTimeout,
         @DefaultValue("5s") Duration lockWaitTimeout,
-        @DefaultValue("30s") Duration operationTimeout,
+        @DefaultValue("30s") Duration dbResponseTimeout,
         @DefaultValue("100ms") Duration unlockRetryMinBackoff,
         @DefaultValue("5s") Duration unlockRetryMaxBackoff,
         @DefaultValue Schema schema,
@@ -69,9 +67,8 @@ public record PgAdvisoryProperties(
                 .autoCreateSchema(schema.autoCreate())
                 .shutdownLockTimeout(shutdownLockTimeout)
                 .heartbeatInterval(heartbeatInterval)
-                .heartbeatTimeout(heartbeatTimeout)
                 .lockWaitTimeout(lockWaitTimeout)
-                .operationTimeout(operationTimeout)
+                .dbResponseTimeout(dbResponseTimeout)
                 .unlockRetryMinBackoff(unlockRetryMinBackoff)
                 .unlockRetryMaxBackoff(unlockRetryMaxBackoff)
                 .build();
