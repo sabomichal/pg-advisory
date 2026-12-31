@@ -35,7 +35,8 @@ final class LockSession {
     LockSession(ConnectionFactory lockConnectionFactory, AdvisoryLockDao dao, LockManagerSettings settings, Runnable onReset) {
         this.connectionFactory = new SingleConnectionFactory(
                 lockConnectionFactory,
-                connection -> dao.setApplicationName(connection, settings.applicationName()));
+                connection -> dao.setApplicationName(connection, settings.applicationName())
+                        .then(Mono.from(connection.setLockWaitTimeout(settings.lockWaitTimeout()))));
         this.settings = settings;
         this.onReset = onReset;
         this.heartbeat = startHeartbeat();
@@ -61,15 +62,25 @@ final class LockSession {
     }
 
     /**
+     * Resets the session when {@code operation} does not answer in time, it would block the queue. Apply it inside the
+     * task, so that the time in the queue does not count and the task handles the {@link SessionFinishedException}.
+     */
+    <T> Mono<T> resetOnTimeout(Mono<T> operation) {
+        return operation.timeout(settings.connectionLivenessTimeout(), Mono.error(() -> {
+            resetConnection();
+            return new SessionFinishedException("The lock connection did not answer within [" + settings.connectionLivenessTimeout() + "]");
+        }));
+    }
+
+    /**
      * Validates the lock connection and resets the session when it is broken. Run by the heartbeat and after a
      * non-transient error.
      */
     Mono<Void> checkAndResetConnection() {
         // reset within the task, so the tasks queued behind it find the session ended
         return execute(lockConnection -> lockConnection
-                // an unanswered validation counts as broken, it would block the queue
-                .flatMap(connection -> Mono.from(connection.validate(ValidationDepth.REMOTE))
-                        .timeout(settings.heartbeatTimeout(), Mono.just(false)))
+                .flatMap(connection -> Mono.from(connection.validate(ValidationDepth.REMOTE)))
+                .transform(this::resetOnTimeout)
                 .flatMap(valid -> valid ? Mono.<Void>empty() : Mono.error(new ConnectionValidationException()))
                 .doOnError(R2dbcNonTransientResourceException.class, _ -> resetConnection())
                 .doOnError(ConnectionValidationException.class, _ -> resetConnection())
@@ -122,7 +133,11 @@ final class LockSession {
 
     static final class SessionFinishedException extends RuntimeException {
         SessionFinishedException() {
-            super("The lock session ended before the operation ran");
+            this("The lock session ended before the operation ran");
+        }
+
+        SessionFinishedException(String message) {
+            super(message);
         }
     }
 

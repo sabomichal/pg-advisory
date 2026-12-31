@@ -16,13 +16,20 @@ final class SingleConnectionFactory {
 
     private final AtomicReference<@Nullable Connection> created = new AtomicReference<>();
     private final Mono<Connection> connection;
+    private volatile boolean destroyed;
 
     /**
      * @param initializer runs once on the new connection
      */
     SingleConnectionFactory(ConnectionFactory target, Function<Connection, Mono<Void>> initializer) {
         this.connection = Mono.<Connection>from(target.create())
-                .doOnNext(created::set)
+                .doOnNext(newConnection -> {
+                    created.set(newConnection);
+                    // destroyed while connecting
+                    if (destroyed) {
+                        destroy().subscribe();
+                    }
+                })
                 .flatMap(newConnection -> initializer.apply(newConnection).thenReturn(newConnection))
                 .cache();
     }
@@ -36,6 +43,7 @@ final class SingleConnectionFactory {
      */
     Mono<Void> destroy() {
         return Mono.defer(() -> {
+            destroyed = true;
             var shared = created.getAndSet(null);
             return shared == null ? Mono.empty() : Mono.from(shared.close()).onErrorComplete();
         });

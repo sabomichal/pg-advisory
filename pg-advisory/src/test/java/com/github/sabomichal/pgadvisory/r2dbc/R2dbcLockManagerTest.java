@@ -7,6 +7,8 @@ import io.r2dbc.spi.*;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
@@ -22,6 +24,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 import static com.github.sabomichal.pgadvisory.TestPostgres.await;
 import static com.github.sabomichal.pgadvisory.TestPostgres.execute;
@@ -235,7 +238,8 @@ class R2dbcLockManagerTest {
     void heartbeatResetsALockConnectionThatDoesNotAnswer() {
         var listener = new RecordingListener();
         var lockManager = lockManager(hangingFirstValidation(TestPostgres.connectionFactory(), new CompletableFuture<>()),
-                settings("A").heartbeatInterval(Duration.ofMillis(200)).heartbeatTimeout(Duration.ofMillis(200)), listener);
+                settings("A").heartbeatInterval(Duration.ofMillis(200))
+                        .lockWaitTimeout(Duration.ofMillis(500)).connectionLivenessTimeout(Duration.ofSeconds(1)), listener);
 
         // without the timeout the validation would block the lock connection for good
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(listener.calls).containsOnlyOnce("reset"));
@@ -249,7 +253,8 @@ class R2dbcLockManagerTest {
         var listener = new RecordingListener();
         var validating = new CompletableFuture<Void>();
         var lockManager = lockManager(hangingFirstValidation(TestPostgres.connectionFactory(), validating),
-                settings("A").heartbeatInterval(Duration.ofMillis(200)).heartbeatTimeout(Duration.ofSeconds(1)), listener);
+                settings("A").heartbeatInterval(Duration.ofMillis(200))
+                        .lockWaitTimeout(Duration.ofMillis(500)).connectionLivenessTimeout(Duration.ofSeconds(1)), listener);
         validating.join();
 
         // queued behind the validation, it runs only after the session was reset
@@ -260,6 +265,83 @@ class R2dbcLockManagerTest {
         assertThat(listener.calls).containsOnlyOnce("reset");
         var key = newKey();
         assertThat(lockAndUnlock(lockManager, key)).isEqualTo(new LockOutcome.Completed<>(key));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"INSERT INTO", "pg_advisory_unlock"})
+    void operationThatDoesNotAnswerResetsTheLockConnection(String sql) {
+        var listener = new RecordingListener();
+        var hanging = new CompletableFuture<Void>();
+        // without a heartbeat, only the timeout of the operation notices
+        var lockManager = lockManager(firstStatement(TestPostgres.connectionFactory(), sql, hanging, Flux.never()),
+                settings("A").heartbeatInterval(Duration.ofHours(1))
+                        .lockWaitTimeout(Duration.ofMillis(200)).connectionLivenessTimeout(Duration.ofMillis(500)), listener);
+        var key = newKey();
+
+        var stuck = lockManager.tryWithLock(key, handle -> Mono.just(handle.key())).toFuture();
+        hanging.join();
+        await().atMost(Duration.ofSeconds(10)).until(stuck::isDone);
+
+        // the lock fails, an unlock has nothing left to release
+        assertThat(stuck.isCompletedExceptionally()).isEqualTo(sql.equals("INSERT INTO"));
+        assertThat(listener.calls).containsOnlyOnce("reset");
+        assertThat(lockAndUnlock(lockManager, key)).isEqualTo(new LockOutcome.Completed<>(key));
+    }
+
+    @Test
+    void lockWaitTimeoutMustBeShorterThanTheConnectionLivenessTimeout() {
+        var settings = settings("A").lockWaitTimeout(Duration.ofSeconds(7)).connectionLivenessTimeout(Duration.ofSeconds(7));
+
+        assertThatThrownBy(settings::build).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(settings.lockWaitTimeout(Duration.ZERO)::build).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void lockWaitingForAnUncommittedRowFailsWithoutAReset() {
+        var listener = new RecordingListener();
+        var a = lockManager(settings("A").lockWaitTimeout(Duration.ofMillis(300)), listener);
+        var b = lockManager(settings("B"));
+        var held = newKey();
+        var holder = hold(a, held);
+        var key = newKey();
+        var blocker = await(Mono.<Connection>from(TestPostgres.connectionFactory().create()));
+        await(Mono.from(blocker.beginTransaction()).then(execute(blocker, "INSERT INTO advisory_lock (lock_key) VALUES ($1)", key)));
+
+        assertThatThrownBy(() -> lockAndUnlock(a, key))
+                .isInstanceOf(LockFailedException.class)
+                .hasRootCauseMessage("canceling statement due to lock timeout");
+        await(Mono.from(blocker.rollbackTransaction()).then(Mono.from(blocker.close())));
+
+        // the other locks of the connection stay
+        assertThat(lockAndUnlock(b, held)).isEqualTo(new LockOutcome.Busy<>(false));
+        assertThat(lockAndUnlock(a, key)).isEqualTo(new LockOutcome.Completed<>(key));
+        assertThat(listener.calls).doesNotContain("reset");
+        holder.release();
+    }
+
+    @Test
+    void connectionCreatedAfterTheTimeoutIsClosed() {
+        var applicationName = "lock-manager-" + UUID.randomUUID();
+        var late = new CompletableFuture<Connection>();
+        var connecting = new CompletableFuture<Void>();
+        var first = new AtomicBoolean(true);
+        var target = TestPostgres.connectionFactory();
+        var lockManager = lockManager(connectionFactory(target, () -> first.getAndSet(false)
+                        ? Mono.fromFuture(() -> {
+                            connecting.complete(null);
+                            return late;
+                        }, true)
+                        : Mono.from(target.create())),
+                settings(applicationName).heartbeatInterval(Duration.ofHours(1))
+                        .lockWaitTimeout(Duration.ofMillis(200)).connectionLivenessTimeout(Duration.ofMillis(500)));
+
+        assertThatThrownBy(() -> lockAndUnlock(lockManager, newKey())).isInstanceOf(LockFailedException.class);
+        connecting.join();
+        var connection = await(Mono.<Connection>from(target.create()));
+        late.complete(connection);
+
+        await().atMost(Duration.ofSeconds(10))
+                .untilAsserted(() -> assertThat(await(Mono.from(connection.validate(ValidationDepth.LOCAL)))).isFalse());
     }
 
     @Test
@@ -638,27 +720,41 @@ class R2dbcLockManagerTest {
 
     /** The first statement containing {@code sql} fails, {@code failing} completes when it does. */
     private static ConnectionFactory failingFirstStatement(ConnectionFactory target, String sql, CompletableFuture<Void> failing) {
-        var failed = new AtomicBoolean();
-        return (ConnectionFactory) Proxy.newProxyInstance(ConnectionFactory.class.getClassLoader(), new Class<?>[]{ConnectionFactory.class},
-                (_, method, args) -> method.getName().equals("create")
-                        ? Mono.<Connection>from(target.create()).map(connection -> failingStatement(connection, sql, failed, failing))
-                        : method.invoke(target, args));
+        return firstStatement(target, sql, failing, Flux.error(new R2dbcTransientResourceException("statement failed")));
     }
 
-    private static Connection failingStatement(Connection target, String sql, AtomicBoolean failed, CompletableFuture<Void> failing) {
+    /** The first statement containing {@code sql} gives {@code result}, {@code executing} completes when it runs. */
+    private static ConnectionFactory firstStatement(ConnectionFactory target, String sql, CompletableFuture<Void> executing, Flux<Result> result) {
+        var replaced = new AtomicBoolean();
+        return connectionFactory(target, () -> Mono.<Connection>from(target.create())
+                .map(connection -> replacedStatement(connection, sql, replaced, executing, result)));
+    }
+
+    private static ConnectionFactory connectionFactory(ConnectionFactory target, Supplier<Mono<Connection>> create) {
+        return new ConnectionFactory() {
+            @Override
+            public Mono<Connection> create() {
+                return create.get();
+            }
+
+            @Override
+            public ConnectionFactoryMetadata getMetadata() {
+                return target.getMetadata();
+            }
+        };
+    }
+
+    private static Connection replacedStatement(Connection target, String sql, AtomicBoolean replaced, CompletableFuture<Void> executing, Flux<Result> result) {
         return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
-                (_, method, args) -> method.getName().equals("createStatement") && ((String) args[0]).contains(sql) && failed.compareAndSet(false, true)
-                        ? failingExecution(failing)
+                (_, method, args) -> method.getName().equals("createStatement") && ((String) args[0]).contains(sql) && replaced.compareAndSet(false, true)
+                        ? replacedExecution(executing, result)
                         : method.invoke(target, args));
     }
 
-    private static Statement failingExecution(CompletableFuture<Void> failing) {
+    private static Statement replacedExecution(CompletableFuture<Void> executing, Flux<Result> result) {
         return (Statement) Proxy.newProxyInstance(Statement.class.getClassLoader(), new Class<?>[]{Statement.class},
                 (proxy, method, _) -> method.getName().equals("execute")
-                        ? Flux.defer(() -> {
-                            failing.complete(null);
-                            return Flux.error(new R2dbcTransientResourceException("statement failed"));
-                        })
+                        ? result.doFirst(() -> executing.complete(null))
                         : proxy);
     }
 
