@@ -9,7 +9,7 @@ Spring Boot auto-configuration. All locks of an instance are held by one dedicat
 ```java
 lockManager.tryWithLock("order-42", handle -> processOrder(handle.key()))
         .flatMap(outcome -> switch (outcome) {
-            case LockOutcome.Completed<Order>(var order) -> Mono.just(order);
+            case LockOutcome.Completed<Order>(var order) -> Mono.justOrEmpty(order);
             case LockOutcome.Busy<Order> _ -> Mono.empty();   // locked elsewhere or already running here
         });
 ```
@@ -95,8 +95,8 @@ In a Spring application without Boot, return it from a `@Bean` method; Spring cl
 
 `tryWithLock` returns a sealed `LockManager.LockOutcome`:
 
-- `Completed(value)`: the work finished with `value` while the lock was held. When the work completes
-  empty, e.g. a `Mono<Void>`, `tryWithLock` completes empty as well.
+- `Completed(value)`: the work finished with `value` while the lock was held. `value` is
+  `null` when the work completed empty, e.g. a `Mono<Void>`.
 - `Busy(sameInstance)`: the key is locked, by this instance when `sameInstance`, otherwise by another
   one; the work did not run and the callbacks were not called.
 
