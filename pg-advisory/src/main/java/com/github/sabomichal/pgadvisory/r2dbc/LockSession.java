@@ -70,7 +70,7 @@ final class LockSession {
     <T> Mono<T> resetOnTimeout(Mono<T> operation) {
         return operation.timeout(settings.connectionLivenessTimeout(), Mono.error(() -> {
             var error = new SessionFinishedException("The lock connection did not answer within [" + settings.connectionLivenessTimeout() + "]");
-            resetConnection(error);
+            finishSession(error);
             return error;
         }));
     }
@@ -85,8 +85,8 @@ final class LockSession {
                 .flatMap(connection -> Mono.from(connection.validate(ValidationDepth.REMOTE)))
                 .transform(this::resetOnTimeout)
                 .flatMap(valid -> valid ? Mono.<Void>empty() : Mono.error(new ConnectionValidationException()))
-                .doOnError(R2dbcNonTransientResourceException.class, this::resetConnection)
-                .doOnError(ConnectionValidationException.class, this::resetConnection)
+                .doOnError(R2dbcNonTransientResourceException.class, this::finishSession)
+                .doOnError(ConnectionValidationException.class, this::finishSession)
                 // the session was reset, nothing left to check
                 .onErrorResume(_ -> finished.get(), _ -> Mono.empty()));
     }
@@ -121,10 +121,13 @@ final class LockSession {
     private Mono<Connection> createConnection() {
         return Mono.defer(() -> finished.get()
                 ? Mono.error(new SessionFinishedException())
-                : connectionFactory.create().doOnError(_ -> !connected(), this::resetConnection));
+                : connectionFactory.create()
+                        // a failed connect is cached, only a new session can try again;
+                        // an established connection may hold locks, it is validated first
+                        .doOnError(_ -> !connected(), this::finishSession));
     }
 
-    private void resetConnection(Throwable error) {
+    private void finishSession(Throwable error) {
         if (finished.compareAndSet(false, true)) {
             if (!connected()) {
                 log.warn("[{}] Could not connect the lock connection, the next lock or heartbeat tries again: {}",
