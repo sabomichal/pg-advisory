@@ -12,9 +12,11 @@ public interface LockManager {
 
     /**
      * Locks {@code key} without waiting, runs {@code work} and unlocks, completes only after the lock is released. Never
-     * empty. {@link LockFailedException}: not locked because of an error, the work did not run. {@link LockLostException}:
-     * the lock was lost and the running work got a reactive cancel signal. That does not stop blocking code, see
-     * {@link LockHandle#onCancel}. Errors of the work pass unchanged.
+     * empty. The {@link LockOutcome} tells everything about the lock, an error is always an error of the work and passes
+     * unchanged.
+     * <p>
+     * {@link LockOutcome.Failed} and {@link LockOutcome.Lost} are not errors: {@code retry} does not repeat them and a
+     * reactive transaction around this method commits, unless the caller turns them into an error.
      * <p>
      * The work starts on {@code Schedulers.boundedElastic()}, so it may block. Use {@code subscribeOn} in the work for
      * another scheduler. The outcome or error arrives on a separate bounded elastic scheduler, so the code that
@@ -37,6 +39,20 @@ public interface LockManager {
          * Locked by this instance when {@code sameInstance}, otherwise by another one. The work did not run.
          */
         record Busy<T>(boolean sameInstance) implements LockOutcome<T> {
+        }
+
+        /**
+         * Not locked because of {@code error}. The work did not run.
+         */
+        record Failed<T>(LockFailedException error) implements LockOutcome<T> {
+        }
+
+        /**
+         * The lock was lost while the work ran, because the lock connection broke or the lock manager was closed. The work
+         * got a reactive cancel signal and may have been done in part. The signal does not stop blocking code, see
+         * {@link LockHandle#onCancel}.
+         */
+        record Lost<T>() implements LockOutcome<T> {
         }
     }
 
