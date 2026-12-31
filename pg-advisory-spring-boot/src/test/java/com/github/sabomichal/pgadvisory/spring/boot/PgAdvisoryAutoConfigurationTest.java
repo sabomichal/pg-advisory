@@ -106,7 +106,7 @@ class PgAdvisoryAutoConfigurationTest {
                         () -> options -> options.option(Option.<String>valueOf("schema"), schema))
                 .withPropertyValues(TestPostgres.r2dbcProperties())
                 // the lock table does not exist in the new schema yet
-                .withPropertyValues("pg-advisory.auto-create-table=true")
+                .withPropertyValues("pg-advisory.schema.auto-create=true")
                 .run(context -> {
                     var key = UUID.randomUUID().toString();
 
@@ -122,7 +122,7 @@ class PgAdvisoryAutoConfigurationTest {
         var locked = new CopyOnWriteArrayList<String>();
         runner.withBean(LockManagerListener.class, () -> new LockManagerListener() {
                     @Override
-                    public void onLocked(LockHandle handle, Duration timeToLock) {
+                    public void onLocked(LockHandle handle, Duration lockDuration) {
                         locked.add(handle.key());
                     }
                 })

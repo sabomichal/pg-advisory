@@ -68,7 +68,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
     }
 
     /**
-     * Verifies the lock table, or creates a missing one when {@link LockManagerSettings#autoCreateTable()}, then creates
+     * Verifies the lock table, or creates a missing one when {@link LockManagerSettings#autoCreateSchema()}, then creates
      * the lock manager. Fails when the table is missing.
      *
      * @param lockConnectionFactory unpooled factory of the lock connection
@@ -78,7 +78,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
             ConnectionFactory lockConnectionFactory, LockManagerSettings settings, List<? extends LockManagerListener> listeners) {
         var dao = new AdvisoryLockDao(settings.tableName());
         return Mono.usingWhen(lockConnectionFactory.create(),
-                        connection -> dao.ensureTable(connection, settings.autoCreateTable()),
+                        connection -> dao.ensureTable(connection, settings.autoCreateSchema()),
                         Connection::close)
                 .then(Mono.fromSupplier(() -> new R2dbcLockManager(lockConnectionFactory, settings, listeners)));
     }

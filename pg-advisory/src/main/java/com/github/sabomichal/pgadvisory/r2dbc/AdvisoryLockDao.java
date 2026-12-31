@@ -62,7 +62,7 @@ final class AdvisoryLockDao {
                     }
                     if (!autoCreate) {
                         return Mono.error(new IllegalStateException(("Advisory lock table [%s] does not exist. Create it "
-                                + "(see classpath:db/pg-advisory/V1__advisory_lock.sql) or enable pg-advisory.auto-create-table")
+                                + "(see classpath:db/pg-advisory/V1__advisory_lock.sql) or enable pg-advisory.schema.auto-create")
                                 .formatted(tableName)));
                     }
                     return execute(connection, CREATE_TABLE.formatted(tableName));
