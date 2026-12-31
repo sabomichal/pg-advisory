@@ -127,10 +127,10 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
 
     private Mono<LockAttempt> lock(String key) {
         var started = System.nanoTime();
-        // add before reading closed, close() does the opposite: it either waits for this key, or the key is rejected here
-        var added = currentlyProcessingLocks.add(key);
+        // reserve the key before reading closed, close() does the opposite: it either waits for the key, or the lock is rejected here
+        var keyReserved = currentlyProcessingLocks.add(key);
         if (closed.get()) {
-            if (added) {
+            if (keyReserved) {
                 keyDone(key);
             }
             var error = new LockFailedException("Could not lock key=[" + key + "], the lock manager is closed",
@@ -138,7 +138,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
             notifyListeners(listener -> listener.onLockFailed(key, error, since(started)));
             return Mono.error(error);
         }
-        if (!added) {
+        if (!keyReserved) {
             log.debug("[{}] Busy key=[{}], held by this instance", settings.applicationName(), key);
             notifyListeners(listener -> listener.onBusy(key, new LockOutcome.Busy<>(true), since(started)));
             return Mono.just(new LockAttempt.Busy(true));
