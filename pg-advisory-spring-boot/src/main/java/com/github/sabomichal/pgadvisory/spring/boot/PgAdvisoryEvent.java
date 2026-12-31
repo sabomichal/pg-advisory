@@ -14,15 +14,15 @@ import java.time.Duration;
 public sealed interface PgAdvisoryEvent {
 
     /** See {@link LockManagerListener#onLocked}. */
-    record Locked(LockHandle handle, Duration timeToLock) implements PgAdvisoryEvent {
+    record Locked(LockHandle handle, Duration lockDuration) implements PgAdvisoryEvent {
     }
 
     /** See {@link LockManagerListener#onBusy}. */
-    record Busy(String key, LockOutcome.Busy<?> busy, Duration timeToLock) implements PgAdvisoryEvent {
+    record Busy(String key, LockOutcome.Busy<?> busy, Duration lockDuration) implements PgAdvisoryEvent {
     }
 
     /** See {@link LockManagerListener#onLockFailed}. */
-    record LockFailed(String key, LockFailedException error, Duration timeToLock) implements PgAdvisoryEvent {
+    record LockFailed(String key, LockFailedException error, Duration lockDuration) implements PgAdvisoryEvent {
     }
 
     /** See {@link LockManagerListener#onReleased}. */

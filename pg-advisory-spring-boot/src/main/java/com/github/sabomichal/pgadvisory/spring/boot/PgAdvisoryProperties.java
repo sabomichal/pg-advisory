@@ -13,17 +13,17 @@ import java.time.Duration;
  * @param enabled               Whether to enable the auto-configuration.
  * @param tableName             Lock table, optionally schema qualified.
  * @param applicationName       application_name of the lock connection, visible in pg_stat_activity.
- * @param autoCreateTable       Whether to create the lock table on start when it does not exist. Otherwise create it with
- *                              classpath:db/pg-advisory/V1__advisory_lock.sql.
  * @param closeTimeout          How long closing the lock manager waits for running work and its unlocks, then it closes
  *                              the lock connection anyway and the work loses its locks.
  * @param heartbeatInterval     How often the lock connection is validated, a broken one is re-created.
- * @param rowLockTimeout        How long PostgreSQL lets a lock wait for another client's uncommitted row of the key,
- *                              then the lock fails. Must be shorter than connection-liveness-timeout.
+ * @param lockWaitTimeout       How long PostgreSQL lets a lock wait for another client's uncommitted row of the key,
+ *                              then the lock fails. A key locked by another instance is not waited for, it is busy at
+ *                              once. Must be shorter than connection-liveness-timeout.
  * @param connectionLivenessTimeout How long a heartbeat, lock or unlock may go unanswered, then the connection counts as
  *                              broken. Does not limit the work under a lock.
  * @param unlockRetryMinBackoff First delay before a failed unlock is repeated.
  * @param unlockRetryMaxBackoff Longest delay between the repeats of a failed unlock.
+ * @param schema                Lock table schema.
  * @param r2dbc                 Dedicated connection of the lock manager.
  */
 @ConfigurationProperties("pg-advisory")
@@ -31,14 +31,21 @@ public record PgAdvisoryProperties(
         @DefaultValue("true") boolean enabled,
         @DefaultValue("advisory_lock") String tableName,
         @DefaultValue("pg-advisory") String applicationName,
-        @DefaultValue("false") boolean autoCreateTable,
         @DefaultValue("30s") Duration closeTimeout,
         @DefaultValue("1s") Duration heartbeatInterval,
-        @DefaultValue("5s") Duration rowLockTimeout,
+        @DefaultValue("5s") Duration lockWaitTimeout,
         @DefaultValue("30s") Duration connectionLivenessTimeout,
         @DefaultValue("100ms") Duration unlockRetryMinBackoff,
         @DefaultValue("5s") Duration unlockRetryMaxBackoff,
+        @DefaultValue Schema schema,
         @DefaultValue R2dbc r2dbc) {
+
+    /**
+     * @param autoCreate Whether to create the lock table on start when it does not exist. Otherwise create it with
+     *                   classpath:db/pg-advisory/V1__advisory_lock.sql.
+     */
+    public record Schema(@DefaultValue("false") boolean autoCreate) {
+    }
 
     /**
      * Without a URL the lock connection uses the application's connection details (spring.r2dbc.*), never its pool.
@@ -58,10 +65,10 @@ public record PgAdvisoryProperties(
         return LockManagerSettings.builder()
                 .tableName(tableName)
                 .applicationName(applicationName)
-                .autoCreateTable(autoCreateTable)
+                .autoCreateSchema(schema.autoCreate())
                 .closeTimeout(closeTimeout)
                 .heartbeatInterval(heartbeatInterval)
-                .rowLockTimeout(rowLockTimeout)
+                .lockWaitTimeout(lockWaitTimeout)
                 .connectionLivenessTimeout(connectionLivenessTimeout)
                 .unlockRetryMinBackoff(unlockRetryMinBackoff)
                 .unlockRetryMaxBackoff(unlockRetryMaxBackoff)

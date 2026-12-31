@@ -38,7 +38,7 @@ final class LockSession {
         this.connectionFactory = new SingleConnectionFactory(
                 lockConnectionFactory,
                 connection -> dao.setApplicationName(connection, settings.applicationName())
-                        .then(Mono.from(connection.setLockWaitTimeout(settings.rowLockTimeout()))));
+                        .then(Mono.from(connection.setLockWaitTimeout(settings.lockWaitTimeout()))));
         this.settings = settings;
         this.onReset = onReset;
         this.heartbeat = startHeartbeat();

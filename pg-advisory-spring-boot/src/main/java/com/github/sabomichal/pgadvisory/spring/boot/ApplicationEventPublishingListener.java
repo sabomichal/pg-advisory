@@ -18,18 +18,18 @@ public class ApplicationEventPublishingListener implements LockManagerListener {
     }
 
     @Override
-    public void onLocked(LockHandle handle, Duration timeToLock) {
-        publisher.publishEvent(new PgAdvisoryEvent.Locked(handle, timeToLock));
+    public void onLocked(LockHandle handle, Duration lockDuration) {
+        publisher.publishEvent(new PgAdvisoryEvent.Locked(handle, lockDuration));
     }
 
     @Override
-    public void onBusy(String key, LockOutcome.Busy<?> busy, Duration timeToLock) {
-        publisher.publishEvent(new PgAdvisoryEvent.Busy(key, busy, timeToLock));
+    public void onBusy(String key, LockOutcome.Busy<?> busy, Duration lockDuration) {
+        publisher.publishEvent(new PgAdvisoryEvent.Busy(key, busy, lockDuration));
     }
 
     @Override
-    public void onLockFailed(String key, LockFailedException error, Duration timeToLock) {
-        publisher.publishEvent(new PgAdvisoryEvent.LockFailed(key, error, timeToLock));
+    public void onLockFailed(String key, LockFailedException error, Duration lockDuration) {
+        publisher.publishEvent(new PgAdvisoryEvent.LockFailed(key, error, lockDuration));
     }
 
     @Override
