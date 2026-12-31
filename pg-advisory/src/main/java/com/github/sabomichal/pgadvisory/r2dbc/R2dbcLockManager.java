@@ -82,7 +82,8 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
                                     .contextWrite(context -> context.put(LockHandle.CONTEXT_KEY, handle))
                                     .doFirst(() -> onLock.accept(handle))
                                     .doFinally(_ -> onFinally.accept(handle))
-                                    .<LockOutcome<T>>map(LockOutcome.Completed::new);
+                                    .<LockOutcome<T>>map(LockOutcome.Completed::new)
+                                    .defaultIfEmpty(new LockOutcome.Completed<>(null));
                             case LockAttempt.NoToken(_, var error, _) -> Mono.error(error);
                             case LockAttempt.Busy(var sameInstance) -> Mono.just(new LockOutcome.Busy<T>(sameInstance));
                         },
