@@ -20,7 +20,6 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -40,11 +39,11 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(R2dbcLockManager.class);
 
     /**
-     * A new virtual thread per outcome. {@code boundedElastic()} may reuse the thread of cancelled work that still blocks,
+     * Apart from the work: the shared {@code boundedElastic()} may reuse the thread of cancelled work that still blocks,
      * the {@link LockLostException} would then wait for that work.
      */
-    private static final Scheduler OUTCOME_SCHEDULER = Schedulers.fromExecutorService(
-            Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("pg-advisory-outcome-", 0).factory()));
+    private static final Scheduler OUTCOME_SCHEDULER = Schedulers.newBoundedElastic(
+            Schedulers.DEFAULT_BOUNDED_ELASTIC_SIZE, Schedulers.DEFAULT_BOUNDED_ELASTIC_QUEUESIZE, "pg-advisory-outcome", 60, true);
 
     private final ConnectionFactory lockConnectionFactory;
     private final LockManagerSettings settings;
