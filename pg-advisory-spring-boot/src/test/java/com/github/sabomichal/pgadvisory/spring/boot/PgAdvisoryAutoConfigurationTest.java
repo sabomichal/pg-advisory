@@ -141,7 +141,7 @@ class PgAdvisoryAutoConfigurationTest {
             lockAndUnlock(context.getBean(LockManager.class), UUID.randomUUID().toString());
 
             assertThat(context.getBean(EventCollector.class).events)
-                    .hasExactlyElementsOfTypes(PgAdvisoryEvents.Locked.class, PgAdvisoryEvents.Released.class);
+                    .hasExactlyElementsOfTypes(PgAdvisoryEvent.Locked.class, PgAdvisoryEvent.Released.class);
         });
     }
 
@@ -187,10 +187,10 @@ class PgAdvisoryAutoConfigurationTest {
 
     static class EventCollector {
 
-        final List<PgAdvisoryEvents> events = new CopyOnWriteArrayList<>();
+        final List<PgAdvisoryEvent> events = new CopyOnWriteArrayList<>();
 
         @EventListener
-        void on(PgAdvisoryEvents event) {
+        void on(PgAdvisoryEvent event) {
             events.add(event);
         }
     }
