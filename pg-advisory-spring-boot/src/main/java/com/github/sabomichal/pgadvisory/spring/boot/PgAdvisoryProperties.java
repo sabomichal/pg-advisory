@@ -13,8 +13,8 @@ import java.time.Duration;
  * @param enabled               Whether to enable the auto-configuration.
  * @param tableName             Lock table, optionally schema qualified.
  * @param applicationName       application_name of the lock connection, visible in pg_stat_activity.
- * @param shutdownLockTimeout   How long closing the lock manager waits for the queued operations, then it closes the
- *                              lock connection anyway.
+ * @param shutdownLockTimeout   How long closing the lock manager waits for running work and its unlocks, then it closes
+ *                              the lock connection anyway and the work loses its locks.
  * @param heartbeatInterval     How often the lock connection is validated, a broken one is re-created.
  * @param lockWaitTimeout       How long PostgreSQL lets a lock wait for another client's uncommitted row of the key,
  *                              then the lock fails. Must be shorter than connection-liveness-timeout.

@@ -90,19 +90,16 @@ final class LockSession {
     }
 
     /**
-     * Ends the session after the queued tasks, or after the shutdown lock timeout at the latest. Not a reset,
-     * {@code onReset} is not called.
+     * Ends the session after {@code workDone} and the queued tasks, or after the shutdown lock timeout at the latest.
+     * The heartbeat runs until then. Not a reset, {@code onReset} is not called.
      */
-    Mono<Void> close() {
-        return Mono.defer(() -> {
-            heartbeat.dispose();
-            return executor.submit(this::destroy)
-                    .timeout(settings.shutdownLockTimeout(), Mono.defer(() -> {
-                        log.warn("[{}] Operations on the lock connection did not finish within [{}], closing it anyway",
-                                settings.applicationName(), settings.shutdownLockTimeout());
-                        return destroy();
-                    }));
-        });
+    Mono<Void> close(Mono<Void> workDone) {
+        return workDone.then(executor.submit(this::destroy))
+                .timeout(settings.shutdownLockTimeout(), Mono.defer(() -> {
+                    log.warn("[{}] Running work or its unlocks did not finish within [{}], closing the lock connection anyway, its locks are lost",
+                            settings.applicationName(), settings.shutdownLockTimeout());
+                    return destroy();
+                }));
     }
 
     private Mono<Connection> createConnection() {
@@ -119,6 +116,7 @@ final class LockSession {
 
     private Mono<Void> destroy() {
         finished.set(true);
+        heartbeat.dispose();
         return connectionFactory.destroy();
     }
 

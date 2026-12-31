@@ -10,6 +10,7 @@ import io.r2dbc.spi.R2dbcNonTransientResourceException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 import reactor.util.retry.Retry;
 
 import java.time.Duration;
@@ -41,6 +42,8 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
 
     private final Set<String> currentlyProcessingLocks = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean closed = new AtomicBoolean();
+    /** Completes once closed and no key is processed. */
+    private final Sinks.Empty<Void> workDone = Sinks.empty();
 
     private volatile LockSession session;
 
@@ -96,15 +99,16 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
     }
 
     /**
-     * Closes the lock connection, releasing its locks, after the queued operations or the shutdown lock timeout. Keeps
-     * waiting when interrupted, the thread stays interrupted.
+     * Rejects new locks, waits for running work and its unlocks up to the shutdown lock timeout, then closes the lock
+     * connection, releasing the locks of work still running. Keeps waiting when interrupted, the thread stays interrupted.
      */
     @Override
     public void close() {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
-        session.close()
+        completeWhenWorkDone();
+        session.close(workDone.asMono())
                 .toFuture()
                 // unlike block(), join() keeps waiting when interrupted
                 .join();
@@ -123,13 +127,18 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
 
     private Mono<LockAttempt> lock(String key) {
         var started = System.nanoTime();
+        // add before reading closed, close() does the opposite: it either waits for this key, or the key is rejected here
+        var added = currentlyProcessingLocks.add(key);
         if (closed.get()) {
+            if (added) {
+                keyDone(key);
+            }
             var error = new LockFailedException("Could not lock key=[" + key + "], the lock manager is closed",
                     new LockSession.SessionFinishedException());
             notifyListeners(listener -> listener.onLockFailed(key, error, since(started)));
             return Mono.error(error);
         }
-        if (!currentlyProcessingLocks.add(key)) {
+        if (!added) {
             log.debug("[{}] Busy key=[{}], held by this instance", settings.applicationName(), key);
             notifyListeners(listener -> listener.onBusy(key, new LockOutcome.Busy<>(true), since(started)));
             return Mono.just(new LockAttempt.Busy(true));
@@ -150,7 +159,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
                                         : Mono.just(busy(key, started))))
                         .transform(session::resetOnTimeout)
                         .doOnError(error -> {
-                            currentlyProcessingLocks.remove(key);
+                            keyDone(key);
                             log.debug("[{}] Lock failed key=[{}]", settings.applicationName(), key, error);
                         })
                         .onErrorMap(error -> new LockFailedException("Could not lock key=[" + key + "]", error))
@@ -194,7 +203,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
     }
 
     private LockAttempt busy(String key, long started) {
-        currentlyProcessingLocks.remove(key);
+        keyDone(key);
         log.debug("[{}] Busy key=[{}], held by another instance", settings.applicationName(), key);
         notifyListeners(listener -> listener.onBusy(key, new LockOutcome.Busy<>(false), since(started)));
         return new LockAttempt.Busy(false);
@@ -220,9 +229,20 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
                     } else {
                         log.warn("[{}] Unlock found key=[{}] already released, the lock connection was re-created or the row of the key deleted", settings.applicationName(), key);
                     }
-                    currentlyProcessingLocks.remove(key);
+                    keyDone(key);
                 })
                 .then();
+    }
+
+    private void keyDone(String key) {
+        currentlyProcessingLocks.remove(key);
+        completeWhenWorkDone();
+    }
+
+    private void completeWhenWorkDone() {
+        if (closed.get() && currentlyProcessingLocks.isEmpty()) {
+            workDone.tryEmitEmpty();
+        }
     }
 
     private void unlockFailed(LockSession session, String key, Retry.RetrySignal signal) {
@@ -252,7 +272,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
         session = nextSession;
         // close() sets closed before reading the session, so one of the two closes the new one
         if (closed.get()) {
-            nextSession.close().subscribe();
+            nextSession.close(Mono.empty()).subscribe();
         }
     }
 
