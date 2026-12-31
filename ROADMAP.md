@@ -7,18 +7,7 @@ on the branch [`full-implementation`](../../tree/full-implementation).
 The library only issues the fencing token, the target of a write checks it, see
 [Fencing token](README.md#fencing-token). It does not coordinate a takeover with work transactions.
 
-## 1. `LockHandle.lost()`
-
-**Problem.** Work under a lock cannot learn that the lock is gone. Only the listener sees
-`onConnectionReset`, and not which work it hits. A fencing token does not help where nobody checks it,
-e.g. for an e-mail.
-
-**Solution.** A reset marks the handles of all held locks as lost, `Mono<Void> lost()` completes then.
-The caller cancels the work with `takeUntilOther(handle.lost())`. It does not replace fencing, the work
-may be past its last check when the lock is lost.
-*Test:* a held key, the connection terminated, `handle.lost()` completes within the heartbeat interval.
-
-## 2. A failed connect is not a reset
+## 1. A failed connect is not a reset
 
 **Problem.** Every failed attempt to connect is reported as a reset, although no connection was lost:
 `onConnectionReset`, the metric and the warning that all locks are lost. A failed login
@@ -33,8 +22,8 @@ later lock succeeds and no reset is reported.
 
 Without a use case that needs them:
 
-- An outcome `Lost` and a `LostLockPolicy`: `lost()` leaves the reaction to the caller. A new
-  `LockOutcome` breaks exhaustive switches, so if it comes, then before the first release.
+- A public `LockHandle.lost()`, an outcome `Lost` and a `LostLockPolicy`: work that lost its lock is always
+  cancelled and `tryWithLock` fails with `LockLostException`.
 - `KeyMapper`, an `owner` column and a `LockRecordWriter`.
 - `onLost`, `onConnectionRestored` and a health indicator: `onConnectionReset` and its metric suffice.
 - An unlock that keeps failing on a healthy connection, e.g. after the lock table was dropped, is
