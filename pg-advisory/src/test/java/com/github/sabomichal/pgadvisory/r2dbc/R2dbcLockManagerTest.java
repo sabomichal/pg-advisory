@@ -343,7 +343,7 @@ class R2dbcLockManagerTest {
     }
 
     @Test
-    void unlockAfterAResetDoesNotReleaseTheNewLock() {
+    void resetKeepsTheKeyOfRunningWorkBusy() {
         var listener = new RecordingListener();
         var applicationName = "lock-manager-" + UUID.randomUUID();
         var a = lockManager(settings(applicationName).heartbeatInterval(Duration.ofMillis(200)), listener);
@@ -353,13 +353,11 @@ class R2dbcLockManagerTest {
 
         assertThat(terminateConnections(applicationName)).isEqualTo(1);
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(listener.calls).containsOnlyOnce("reset"));
-        // the reset cleared the registration of the old work, see ROADMAP 1.1
-        var newWork = hold(a, key);
+        // the old work still runs
+        assertThat(lockAndUnlock(a, key)).isEqualTo(new LockOutcome.Busy<>(true));
         oldWork.release();
 
-        // the old work's unlock ends with its session, it never reaches the new connection
-        assertThat(lockAndUnlock(b, key)).isEqualTo(new LockOutcome.Busy<>(false));
-        newWork.release();
+        assertThat(lockAndUnlock(a, key)).isEqualTo(new LockOutcome.Completed<>(key));
         assertThat(lockAndUnlock(b, key)).isEqualTo(new LockOutcome.Completed<>(key));
     }
 
@@ -500,6 +498,30 @@ class R2dbcLockManagerTest {
     }
 
     @Test
+    void deletedRowOfAHeldKeyDoesNotKeepTheKeyBusy() {
+        var lockManager = lockManager(settings("A"));
+        var key = newKey();
+        var holder = hold(lockManager, key);
+
+        await(TestPostgres.withConnection(connection -> execute(connection, "DELETE FROM advisory_lock WHERE lock_key = $1", key)));
+        holder.release();
+
+        assertThat(lockAndUnlock(lockManager, key)).isEqualTo(new LockOutcome.Completed<>(key));
+    }
+
+    @Test
+    void rowDeletedWhileLockingFailsAndDoesNotKeepTheKeyBusy() {
+        for (var sql : List.of("pg_try_advisory_lock", "fencing_token + 1")) {
+            var lockManager = lockManager(firstStatementWithoutRow(TestPostgres.connectionFactory(), sql), settings("A"));
+            var key = newKey();
+
+            assertThatThrownBy(() -> lockAndUnlock(lockManager, key)).isInstanceOf(LockFailedException.class);
+
+            assertThat(lockAndUnlock(lockManager, key)).isEqualTo(new LockOutcome.Completed<>(key));
+        }
+    }
+
+    @Test
     void transientUnlockFailureRetriesWithoutBlockingOtherLocks() {
         var listener = new RecordingListener();
         var unlockFailed = new CompletableFuture<Void>();
@@ -558,11 +580,11 @@ class R2dbcLockManagerTest {
         // the heartbeat resets the session while the repeated unlock waits
         assertThat(terminateConnections(applicationName)).isEqualTo(1);
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(listener.calls).containsOnlyOnce("reset"));
-        // the reset cleared the registration of the key, see ROADMAP 1.1
-        var newWork = hold(a, key);
-
-        // the pending retry ends with its session, it never reaches the new connection
+        // the key stays busy until the pending retry ends with its session
+        assertThat(lockAndUnlock(a, key)).isEqualTo(new LockOutcome.Busy<>(true));
         assertThat(oldOutcome.join()).isEqualTo(new LockOutcome.Completed<>(key));
+
+        var newWork = hold(a, key);
         assertThat(lockAndUnlock(b, key)).isEqualTo(new LockOutcome.Busy<>(false));
         newWork.release();
         assertThat(lockAndUnlock(b, key)).isEqualTo(new LockOutcome.Completed<>(key));
@@ -732,6 +754,22 @@ class R2dbcLockManagerTest {
                 (proxy, method, _) -> method.getName().equals("execute")
                         ? result.doFirst(() -> executing.complete(null))
                         : proxy);
+    }
+
+    /** The first statement containing {@code sql} finds no row, as if the row of the key was deleted. */
+    private static ConnectionFactory firstStatementWithoutRow(ConnectionFactory target, String sql) {
+        var done = new AtomicBoolean();
+        return (ConnectionFactory) Proxy.newProxyInstance(ConnectionFactory.class.getClassLoader(), new Class<?>[]{ConnectionFactory.class},
+                (_, method, args) -> method.getName().equals("create")
+                        ? Mono.<Connection>from(target.create()).map(connection -> statementWithoutRow(connection, sql, done))
+                        : method.invoke(target, args));
+    }
+
+    private static Connection statementWithoutRow(Connection target, String sql, AtomicBoolean done) {
+        return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
+                (_, method, args) -> method.getName().equals("createStatement") && ((String) args[0]).contains(sql) && done.compareAndSet(false, true)
+                        ? target.createStatement(((String) args[0]).replace("WHERE", "WHERE false AND"))
+                        : method.invoke(target, args));
     }
 
     /** The validation of the first connection never answers, {@code validating} completes when it starts. */
