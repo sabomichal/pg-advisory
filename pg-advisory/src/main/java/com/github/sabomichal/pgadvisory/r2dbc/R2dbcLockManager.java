@@ -179,7 +179,8 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
                                 .flatMap(acquired -> acquired
                                         ? dao.nextFencingToken(connection, key)
                                         .map(token -> locked(key, token, started, session))
-                                        // not an error: the held lock is released after this task, like any other
+                                        // the lock is held, but issuing its fencing token failed: return a value,
+                                        // usingWhen would not release the lock after an error
                                         .onErrorResume(error -> Mono.just(noToken(key, error, started, session)))
                                         : Mono.just(busy(key, started))))
                         .transform(session::resetOnTimeout)
