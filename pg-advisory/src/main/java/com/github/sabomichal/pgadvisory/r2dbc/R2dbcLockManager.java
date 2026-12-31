@@ -215,7 +215,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
                     if (unlocked) {
                         log.debug("[{}] Unlocked key=[{}]", settings.applicationName(), key);
                     } else {
-                        log.warn("[{}] Unlock found key=[{}] already released, the lock connection was probably re-created", settings.applicationName(), key);
+                        log.warn("[{}] Unlock found key=[{}] already released, the lock connection was re-created or the row of the key deleted", settings.applicationName(), key);
                     }
                     currentlyProcessingLocks.remove(key);
                 })
@@ -243,7 +243,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
 
     private void replaceSession() {
         log.warn("[{}] Lock connection is broken, re-creating it, all its locks are lost", settings.applicationName());
-        currentlyProcessingLocks.clear();
+        // running work keeps its key registered, otherwise this instance could lock the key again next to it
         notifyListeners(LockManagerListener::onConnectionReset);
         var nextSession = createSession();
         session = nextSession;
