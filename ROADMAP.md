@@ -7,17 +7,7 @@ on the branch [`full-implementation`](../../tree/full-implementation).
 The library only issues the fencing token, the target of a write checks it, see
 [Fencing token](README.md#fencing-token). It does not coordinate a takeover with work transactions.
 
-## 1. Closing waits for running work
-
-**Problem.** `close()` waits for the queued operations only. Running work loses its locks in the middle,
-and another instance can start the same work next to it, e.g. on every deployment.
-
-**Solution.** `close()` rejects new locks, waits for running work and its unlocks up to the shutdown
-timeout, and only then closes the lock connection. No `start()`/`stop()` and no restart.
-*Tests:* closing waits for running work while another instance finds the key busy, closing ends after the
-timeout when the work does not.
-
-## 2. `LockHandle.lost()`
+## 1. `LockHandle.lost()`
 
 **Problem.** Work under a lock cannot learn that the lock is gone. Only the listener sees
 `onConnectionReset`, and not which work it hits. A fencing token does not help where nobody checks it,
@@ -28,7 +18,7 @@ The caller cancels the work with `takeUntilOther(handle.lost())`. It does not re
 may be past its last check when the lock is lost.
 *Test:* a held key, the connection terminated, `handle.lost()` completes within the heartbeat interval.
 
-## 3. A failed connect is not a reset
+## 2. A failed connect is not a reset
 
 **Problem.** Every failed attempt to connect is reported as a reset, although no connection was lost:
 `onConnectionReset`, the metric and the warning that all locks are lost. A failed login
