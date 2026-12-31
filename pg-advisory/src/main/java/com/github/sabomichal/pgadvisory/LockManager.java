@@ -13,8 +13,12 @@ public interface LockManager {
 
     /**
      * Locks {@code key} without waiting, runs {@code work} and unlocks, completes only after the lock is released. Never
-     * empty. {@link LockFailedException}: not locked because of an error, the work did not run. Errors of the work pass
-     * unchanged.
+     * empty. {@link LockFailedException}: not locked because of an error, the work did not run. {@link LockLostException}:
+     * the lock was lost and the running work got a reactive cancel signal. That does not stop blocking code, see
+     * {@link LockHandle#onCancel}. Errors of the work pass unchanged.
+     * <p>
+     * The work starts on {@code Schedulers.boundedElastic()}, so it may block. Use {@code subscribeOn} in the work for
+     * another scheduler.
      */
     <T> Mono<LockOutcome<T>> tryWithLock(
             String key, Function<LockHandle, Mono<T>> work
@@ -22,6 +26,7 @@ public interface LockManager {
 
     /**
      * Like {@link #tryWithLock(String, Function)}, with callbacks right around {@code work}, not called when busy.
+     * The callbacks must not block, they may run on the thread of the lock connection.
      */
     <T> Mono<LockOutcome<T>> tryWithLock(
             String key, Consumer<LockHandle> onLock, Consumer<LockHandle> onFinally, Function<LockHandle, Mono<T>> work
@@ -72,5 +77,23 @@ public interface LockManager {
          * along with writes, so that their target rejects writes with an older token of the key.
          */
         long fencingToken();
+
+        /**
+         * Runs {@code callback} when the work is cancelled: its lock was lost, or the caller of {@link #tryWithLock}
+         * cancelled, e.g. by a timeout. Use it to stop blocking code, e.g. with {@code statement::cancel}. Runs at once
+         * when the work is cancelled already, never after the work completed or failed.
+         * <p>
+         * The callback may block, it runs on {@code Schedulers.boundedElastic()} and nothing waits for it. Its error is
+         * only logged.
+         */
+        void onCancel(CancelCallback callback);
+
+        /**
+         * Callback of {@link #onCancel}, may throw.
+         */
+        @FunctionalInterface
+        interface CancelCallback {
+            void run() throws Exception;
+        }
     }
 }

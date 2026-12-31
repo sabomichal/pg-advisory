@@ -36,7 +36,8 @@ public interface LockManagerListener {
     }
 
     /**
-     * The lock connection was found broken and re-created. All its locks are gone, work under them should stop.
+     * The lock connection was found broken and re-created. All its locks are gone, running work is cancelled
+     * right after.
      */
     default void onConnectionReset() {
     }

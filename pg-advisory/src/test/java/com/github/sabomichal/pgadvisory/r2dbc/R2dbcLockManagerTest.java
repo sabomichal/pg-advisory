@@ -13,8 +13,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.util.retry.Retry;
 
 import java.lang.reflect.Proxy;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -345,22 +347,123 @@ class R2dbcLockManagerTest {
     }
 
     @Test
-    void resetKeepsTheKeyOfRunningWorkBusy() {
+    void resetCancelsRunningWork() {
         var listener = new RecordingListener();
         var applicationName = "lock-manager-" + UUID.randomUUID();
         var a = lockManager(settings(applicationName).heartbeatInterval(Duration.ofMillis(200)), listener);
         var b = lockManager(settings("B"));
         var key = newKey();
-        var oldWork = hold(a, key);
+        var working = new CompletableFuture<Void>();
+        var calls = new CopyOnWriteArrayList<String>();
+        var busyWhenCancelled = new CompletableFuture<LockOutcome<String>>();
+        var outcome = a.tryWithLock(key, _ -> {
+        }, _ -> calls.add("finally"), _ -> Mono.<String>never()
+                .doFirst(() -> working.complete(null))
+                .doOnCancel(() -> {
+                    calls.add("cancelled");
+                    a.tryWithLock(key, handle -> Mono.just(handle.key())).subscribe(busyWhenCancelled::complete);
+                })).toFuture();
+        working.join();
 
         assertThat(terminateConnections(applicationName)).isEqualTo(1);
-        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(listener.calls).containsOnlyOnce("reset"));
-        // the old work still runs
-        assertThat(lockAndUnlock(a, key)).isEqualTo(new LockOutcome.Busy<>(true));
-        oldWork.release();
 
+        assertThat(outcome).failsWithin(Duration.ofSeconds(10)).withThrowableThat().withCauseInstanceOf(LockLostException.class);
+        assertThat(calls).containsExactly("cancelled", "finally");
+        // the key is free only after the work was cancelled
+        assertThat(busyWhenCancelled).isCompletedWithValue(new LockOutcome.Busy<>(true));
+        assertThat(listener.calls).containsExactly("locked " + key, "reset", "busy " + key + " here", "released " + key);
         assertThat(lockAndUnlock(a, key)).isEqualTo(new LockOutcome.Completed<>(key));
         assertThat(lockAndUnlock(b, key)).isEqualTo(new LockOutcome.Completed<>(key));
+    }
+
+    @Test
+    void lostLockRunsTheCancelCallbacks() {
+        var applicationName = "lock-manager-" + UUID.randomUUID();
+        var lockManager = lockManager(settings(applicationName).heartbeatInterval(Duration.ofMillis(200)));
+        var handle = new CompletableFuture<LockHandle>();
+        var stopped = new CompletableFuture<Void>();
+        var callbackThread = new CompletableFuture<String>();
+        // the cancel signal alone does not stop the blocking work
+        var outcome = lockManager.tryWithLock(newKey(), current -> {
+            current.onCancel(() -> {
+                throw new SQLException("a failing callback does not stop the others");
+            });
+            current.onCancel(() -> {
+                callbackThread.complete(Thread.currentThread().getName());
+                stopped.complete(null);
+            });
+            handle.complete(current);
+            stopped.join();
+            return Mono.empty();
+        }).toFuture();
+        handle.join();
+
+        assertThat(terminateConnections(applicationName)).isEqualTo(1);
+
+        assertThat(callbackThread).succeedsWithin(Duration.ofSeconds(10)).asString().startsWith("boundedElastic");
+        assertThat(outcome).failsWithin(Duration.ofSeconds(10)).withThrowableThat().withCauseInstanceOf(LockLostException.class);
+        // registered after the cancel
+        var late = new CompletableFuture<Void>();
+        handle.join().onCancel(() -> late.complete(null));
+        assertThat(late).succeedsWithin(Duration.ofSeconds(10));
+    }
+
+    @Test
+    void blockingWorkBlocksNeitherOtherLocksNorClose() {
+        var lockManager = lockManager(settings("A").shutdownLockTimeout(Duration.ofMillis(500)));
+        var working = new CompletableFuture<Void>();
+        var stopped = new CompletableFuture<Void>();
+        var outcome = lockManager.tryWithLock(newKey(), _ -> {
+            working.complete(null);
+            stopped.join();
+            return Mono.empty();
+        }).toFuture();
+        working.join();
+
+        var other = newKey();
+        assertThat(lockAndUnlock(lockManager, other)).isEqualTo(new LockOutcome.Completed<>(other));
+        assertThat(CompletableFuture.runAsync(lockManager::close)).succeedsWithin(Duration.ofSeconds(10));
+        assertThat(outcome).failsWithin(Duration.ofSeconds(10)).withThrowableThat().withCauseInstanceOf(LockLostException.class);
+        stopped.complete(null);
+    }
+
+    @Test
+    void cancelCallbackRunsOnlyWhenTheWorkIsCancelled() {
+        var lockManager = lockManager(settings("A"));
+        var calls = new CopyOnWriteArrayList<String>();
+
+        await(lockManager.tryWithLock(newKey(), handle -> {
+            handle.onCancel(() -> calls.add("completed"));
+            return Mono.just("work");
+        }));
+        await(lockManager.tryWithLock(newKey(), handle -> {
+            handle.onCancel(() -> calls.add("failed"));
+            return Mono.error(new IllegalStateException("work failed"));
+        }).onErrorResume(IllegalStateException.class, _ -> Mono.empty()));
+        await(lockManager.tryWithLock(newKey(), handle -> {
+            handle.onCancel(() -> calls.add("cancelled by the caller"));
+            return Mono.never();
+        }).timeout(Duration.ofMillis(500), Mono.empty()));
+
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(calls).containsExactly("cancelled by the caller"));
+    }
+
+    @Test
+    void lockCanBeRetriedRightAfterItWasLost() {
+        var applicationName = "lock-manager-" + UUID.randomUUID();
+        var lockManager = lockManager(settings(applicationName).heartbeatInterval(Duration.ofMillis(200)));
+        var key = newKey();
+        var working = new CompletableFuture<Void>();
+        var attempts = new AtomicInteger();
+        var outcome = lockManager.tryWithLock(key, handle -> {
+            working.complete(null);
+            return attempts.incrementAndGet() == 1 ? Mono.never() : Mono.just(handle.key());
+        }).retryWhen(Retry.max(1).filter(LockLostException.class::isInstance)).toFuture();
+        working.join();
+
+        assertThat(terminateConnections(applicationName)).isEqualTo(1);
+
+        assertThat(outcome).succeedsWithin(Duration.ofSeconds(10)).isEqualTo(new LockOutcome.Completed<>(key));
     }
 
     @Test
@@ -464,7 +567,7 @@ class R2dbcLockManagerTest {
     }
 
     @Test
-    void closeEndsAfterTheTimeoutWhenTheWorkDoesNot() {
+    void closeCancelsTheWorkAfterTheTimeout() {
         var a = lockManager(settings("A").shutdownLockTimeout(Duration.ofMillis(500)));
         var b = lockManager(settings("B"));
         var key = newKey();
@@ -472,10 +575,9 @@ class R2dbcLockManagerTest {
 
         assertThat(CompletableFuture.runAsync(a::close)).succeedsWithin(Duration.ofSeconds(10));
 
-        assertThat(holder.outcome()).isNotDone();
+        assertThat(holder.outcome()).failsWithin(Duration.ofSeconds(10)).withThrowableThat().withCauseInstanceOf(LockLostException.class);
         await().atMost(Duration.ofSeconds(10))
                 .untilAsserted(() -> assertThat(lockAndUnlock(b, key)).isEqualTo(new LockOutcome.Completed<>(key)));
-        holder.release();
     }
 
     @Test
