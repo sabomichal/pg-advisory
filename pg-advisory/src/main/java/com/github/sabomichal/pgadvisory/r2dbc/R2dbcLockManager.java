@@ -119,7 +119,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
     }
 
     /**
-     * Rejects new locks, waits for running work and its unlocks up to the shutdown lock timeout, then closes the lock
+     * Rejects new locks, waits for running work and its unlocks up to the shutdown grace period, then closes the lock
      * connection and cancels work still running. Keeps waiting when interrupted, the thread stays interrupted.
      */
     @Override

@@ -7,7 +7,8 @@ import java.time.Duration;
 
 /**
  * Callbacks about locks and the lock connection. They run on the locking path, so they must be fast and must not
- * block. {@code lockDuration} includes waiting for the lock connection.
+ * block. {@code lockDuration} is how long locking the key took, including the wait for the lock connection,
+ * {@code heldDuration} how long the lock was then held.
  */
 public interface LockManagerListener {
 
