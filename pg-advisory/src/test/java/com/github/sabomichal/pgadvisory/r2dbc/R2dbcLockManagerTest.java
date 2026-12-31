@@ -169,6 +169,38 @@ class R2dbcLockManagerTest {
     }
 
     @Test
+    void refusedConnectIsRepeatedByTheNextLockWithoutAReset() {
+        var listener = new RecordingListener();
+        // without a heartbeat, only the locks connect
+        var lockManager = lockManager(firstConnects(TestPostgres.connectionFactory(), 2, Mono.error(new R2dbcPermissionDeniedException("login failed"))),
+                settings("A").heartbeatInterval(Duration.ofHours(1)), listener);
+
+        for (int i = 0; i < 2; i++) {
+            assertThatThrownBy(() -> lockAndUnlock(lockManager, newKey()))
+                    .isInstanceOf(LockFailedException.class)
+                    .hasCauseInstanceOf(R2dbcPermissionDeniedException.class);
+        }
+
+        var key = newKey();
+        assertThat(lockAndUnlock(lockManager, key)).isEqualTo(new LockOutcome.Completed<>(key));
+        assertThat(listener.calls).doesNotContain("reset");
+    }
+
+    @Test
+    void connectThatDoesNotAnswerIsRepeatedByTheNextLockWithoutAReset() {
+        var listener = new RecordingListener();
+        var lockManager = lockManager(firstConnects(TestPostgres.connectionFactory(), 1, Mono.never()),
+                settings("A").heartbeatInterval(Duration.ofHours(1))
+                        .lockWaitTimeout(Duration.ofMillis(500)).connectionLivenessTimeout(Duration.ofSeconds(1)), listener);
+
+        assertThatThrownBy(() -> lockAndUnlock(lockManager, newKey())).isInstanceOf(LockFailedException.class);
+
+        var key = newKey();
+        assertThat(lockAndUnlock(lockManager, key)).isEqualTo(new LockOutcome.Completed<>(key));
+        assertThat(listener.calls).doesNotContain("reset");
+    }
+
+    @Test
     void failingCommitDoesNotLeakTheLock() {
         var a = lockManager(failingCommits(TestPostgres.connectionFactory()), settings("A"));
         var b = lockManager(settings("B"));
@@ -865,6 +897,13 @@ class R2dbcLockManagerTest {
         var replaced = new AtomicBoolean();
         return connectionFactory(target, () -> Mono.<Connection>from(target.create())
                 .map(connection -> replacedStatement(connection, sql, replaced, executing, result)));
+    }
+
+    /** The first {@code count} connects give {@code result}. */
+    private static ConnectionFactory firstConnects(ConnectionFactory target, int count, Mono<Connection> result) {
+        var connects = new AtomicInteger();
+        return connectionFactory(target, () -> Mono.defer(() ->
+                connects.incrementAndGet() <= count ? result : Mono.from(target.create())));
     }
 
     private static ConnectionFactory connectionFactory(ConnectionFactory target, Supplier<Mono<Connection>> create) {

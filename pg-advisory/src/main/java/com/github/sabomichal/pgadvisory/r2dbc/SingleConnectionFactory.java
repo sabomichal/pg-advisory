@@ -16,6 +16,7 @@ final class SingleConnectionFactory {
 
     private final AtomicReference<@Nullable Connection> created = new AtomicReference<>();
     private final Mono<Connection> connection;
+    private volatile boolean connected;
     private volatile boolean destroyed;
 
     /**
@@ -31,11 +32,19 @@ final class SingleConnectionFactory {
                     }
                 })
                 .flatMap(newConnection -> initializer.apply(newConnection).thenReturn(newConnection))
+                .doOnNext(_ -> connected = true)
                 .cache();
     }
 
     Mono<Connection> create() {
         return connection.flatMap(shared -> Mono.from(shared.setAutoCommit(true)).thenReturn(shared));
+    }
+
+    /**
+     * True once the connection was created and initialized, also after it broke or was closed.
+     */
+    boolean connected() {
+        return connected;
     }
 
     /**
