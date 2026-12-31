@@ -44,8 +44,7 @@ public class PgAdvisoryAutoConfiguration {
     @Bean(destroyMethod = "close")
     public R2dbcLockManager lockManager(PgAdvisoryLockConnectionFactory lockConnectionFactory, LockManagerSettings settings,
                                         ObjectProvider<LockManagerListener> listeners) {
-        R2dbcLockManager.ensureTable(lockConnectionFactory.connectionFactory(), settings).block();
-        return new R2dbcLockManager(lockConnectionFactory.connectionFactory(), settings, listeners.orderedStream().toList());
+        return R2dbcLockManager.create(lockConnectionFactory.connectionFactory(), settings, listeners.orderedStream().toList()).block();
     }
 
     /** From the {@code pg-advisory.*} properties. */

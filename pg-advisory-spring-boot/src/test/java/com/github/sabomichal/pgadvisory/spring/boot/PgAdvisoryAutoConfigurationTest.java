@@ -74,7 +74,7 @@ class PgAdvisoryAutoConfigurationTest {
     @Test
     void backsOffForTheApplicationsOwnLockManager() {
         runner.withBean("ownLockManager", LockManager.class,
-                        () -> new R2dbcLockManager(TestPostgres.connectionFactory(), LockManagerSettings.defaults()))
+                        () -> await(R2dbcLockManager.create(TestPostgres.connectionFactory(), LockManagerSettings.defaults(), List.of())))
                 .run(context -> assertThat(context).hasNotFailed().hasSingleBean(LockManager.class).hasBean("ownLockManager"));
     }
 
