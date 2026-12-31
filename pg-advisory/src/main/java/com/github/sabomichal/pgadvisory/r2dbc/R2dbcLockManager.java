@@ -12,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
+import reactor.core.scheduler.Schedulers;
 import reactor.util.retry.Retry;
 
 import java.time.Duration;
@@ -133,7 +134,10 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
     private static <T> Mono<T> cancelWhenLockLost(LockSession session, DefaultLockHandle handle, Function<LockHandle, Mono<T>> work) {
         Mono<T> lockLost = session.sessionFinished()
                 .then(Mono.error(() -> new LockLostException("Lost the lock of key=[" + handle.key() + "], its work was cancelled")));
-        var runningWork = Mono.defer(() -> work.apply(handle)).doOnCancel(handle::cancelWork);
+        var runningWork = Mono.defer(() -> work.apply(handle))
+                // blocking work would block the thread of the lock connection
+                .subscribeOn(Schedulers.boundedElastic())
+                .doOnCancel(handle::cancelWork);
         // the first one to signal wins and Reactor cancels the other one: this is where lost work gets its cancel signal
         return Mono.firstWithSignal(lockLost, runningWork);
     }

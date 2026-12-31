@@ -111,6 +111,14 @@ connection is re-created, and `tryWithLock` completes only then.
 The work and the callbacks get a `LockManager.LockHandle` with the key and the fencing token of the lock. The handle is also in
 the Reactor context of the work, so code deep inside it finds the lock with `LockHandle.current()`.
 
+The work starts on `Schedulers.boundedElastic()`, so it may block, e.g. on JDBC. By default that scheduler has 10
+threads per CPU core, more blocking work at once waits for a thread with its key locked already. To run the
+work on other threads, use `subscribeOn` in it:
+
+```java
+lockManager.tryWithLock("invoices", handle -> Mono.fromCallable(() -> sendInvoices()).subscribeOn(myScheduler));
+```
+
 ### Lost lock
 
 When the lock connection breaks, or closing the lock manager runs out of `shutdown-lock-timeout`, running
@@ -135,11 +143,8 @@ lockManager.tryWithLock("invoices", handle -> Mono.fromCallable(() -> {
         handle.onCancel(statement::cancel);
         return statement.executeUpdate();
     }
-}).subscribeOn(Schedulers.boundedElastic()));
+}));
 ```
-
-`subscribeOn` is necessary: without it, blocking work runs on the thread of the lock connection, which then
-serves no other lock and does not notice that it is broken.
 
 The callback runs at once when the work is cancelled already, and not at all when the work completes or fails. It may
 block and throw: it runs on `Schedulers.boundedElastic()` and its error is only logged. JDBC ignores a

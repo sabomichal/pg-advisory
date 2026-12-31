@@ -13,7 +13,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
-import reactor.core.scheduler.Schedulers;
 import reactor.util.retry.Retry;
 
 import java.lang.reflect.Proxy;
@@ -385,7 +384,7 @@ class R2dbcLockManagerTest {
         var stopped = new CompletableFuture<Void>();
         var callbackThread = new CompletableFuture<String>();
         // the cancel signal alone does not stop the blocking work
-        var outcome = lockManager.tryWithLock(newKey(), current -> Mono.fromCallable(() -> {
+        var outcome = lockManager.tryWithLock(newKey(), current -> {
             current.onCancel(() -> {
                 throw new SQLException("a failing callback does not stop the others");
             });
@@ -394,8 +393,9 @@ class R2dbcLockManagerTest {
                 stopped.complete(null);
             });
             handle.complete(current);
-            return stopped.join();
-        }).subscribeOn(Schedulers.boundedElastic())).toFuture();
+            stopped.join();
+            return Mono.empty();
+        }).toFuture();
         handle.join();
 
         assertThat(terminateConnections(applicationName)).isEqualTo(1);
@@ -406,6 +406,25 @@ class R2dbcLockManagerTest {
         var late = new CompletableFuture<Void>();
         handle.join().onCancel(() -> late.complete(null));
         assertThat(late).succeedsWithin(Duration.ofSeconds(10));
+    }
+
+    @Test
+    void blockingWorkBlocksNeitherOtherLocksNorClose() {
+        var lockManager = lockManager(settings("A").shutdownLockTimeout(Duration.ofMillis(500)));
+        var working = new CompletableFuture<Void>();
+        var stopped = new CompletableFuture<Void>();
+        var outcome = lockManager.tryWithLock(newKey(), _ -> {
+            working.complete(null);
+            stopped.join();
+            return Mono.empty();
+        }).toFuture();
+        working.join();
+
+        var other = newKey();
+        assertThat(lockAndUnlock(lockManager, other)).isEqualTo(new LockOutcome.Completed<>(other));
+        assertThat(CompletableFuture.runAsync(lockManager::close)).succeedsWithin(Duration.ofSeconds(10));
+        assertThat(outcome).failsWithin(Duration.ofSeconds(10)).withThrowableThat().withCauseInstanceOf(LockLostException.class);
+        stopped.complete(null);
     }
 
     @Test
