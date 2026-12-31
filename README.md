@@ -190,7 +190,7 @@ All under `pg-advisory`.
 | `table-name`                            | `advisory_lock`      | Lock table, optionally schema qualified.                                  |
 | `application-name`                      | `pg-advisory`        | `application_name` of the lock connection, visible in `pg_stat_activity`. |
 | `schema.auto-create`                    | `false`              | Creates the lock table on start when it does not exist.                   |
-| `shutdown-lock-timeout`                 | `30s`                | How long closing waits for the queued operations, then it closes anyway.  |
+| `shutdown-lock-timeout`                 | `30s`                | How long closing waits for running work, then it closes, see below.       |
 | `heartbeat-interval`                    | `1s`                 | How often the lock connection is validated, a broken one is re-created.   |
 | `lock-wait-timeout`                     | `5s`                 | How long a lock waits for an uncommitted row of its key, then it fails.   |
 | `connection-liveness-timeout`           | `30s`                | How long a heartbeat, lock or unlock may go unanswered, see below.        |
@@ -229,8 +229,17 @@ A lock that only waits for another client's uncommitted row of its key is ended 
 `lock-wait-timeout`: it fails with `LockFailedException`, the connection and its other locks stay.
 `lock-wait-timeout` must therefore be shorter than `connection-liveness-timeout`.
 
-Neither timeout limits the work under a lock. A lower `connection-liveness-timeout` notices an outage sooner,
+Neither of these two timeouts limits the work under a lock. A lower `connection-liveness-timeout` notices an outage sooner,
 but a short network stall then costs running work its locks.
+
+Closing the lock manager rejects new locks and waits for running work and its unlocks, up to
+`shutdown-lock-timeout`. Work still running then loses its locks, and another instance can start the same
+work next to it. Keep the timeout shorter than the time the environment gives the process to stop, e.g.
+30 s by default in Kubernetes.
+
+Spring may close the application's connection pool before the lock manager, and running work then fails on
+its next query. A bean that gets both injected in the constructor should take the `ConnectionFactory` before
+the `LockManager`: Spring closes beans in the reverse order of their creation.
 
 ## Limitations
 
@@ -239,7 +248,7 @@ but a short network stall then costs running work its locks.
   The heartbeat notices it within `heartbeat-interval` and calls `LockManagerListener.onConnectionReset`,
   the work itself is not told. The library issues the fencing token, the target of a write has to check
   it, see [Fencing token](#fencing-token).
-- Known weaknesses of the current implementation, e.g. closing does not wait for running work, and how
+- Known weaknesses of the current implementation, e.g. work cannot learn that its lock is lost, and how
   they are going to be fixed step by step: see [ROADMAP.md](ROADMAP.md).
 - The lock connection must reach PostgreSQL directly or through a pooler in session mode, and must
   not come from a pool. `idle_session_timeout` of the database must be longer than `heartbeat-interval`.
