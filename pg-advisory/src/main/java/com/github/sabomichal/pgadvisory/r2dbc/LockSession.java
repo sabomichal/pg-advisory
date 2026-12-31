@@ -16,8 +16,8 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
- * One lock connection with its queue and heartbeat. A broken session ends with the operations queued on it, and the lock
- * manager replaces it.
+ * One lock connection with its queue and heartbeat. A session that broke or failed to connect ends with the operations
+ * queued on it, and the lock manager replaces it.
  */
 final class LockSession {
 
@@ -32,7 +32,7 @@ final class LockSession {
     private final Disposable heartbeat;
 
     /**
-     * @param onReset called once when found broken, after the connection was closed
+     * @param onReset called once when found broken or failed to connect, after the connection was closed
      */
     LockSession(ConnectionFactory lockConnectionFactory, AdvisoryLockDao dao, LockManagerSettings settings, Runnable onReset) {
         this.connectionFactory = new SingleConnectionFactory(
@@ -69,8 +69,9 @@ final class LockSession {
      */
     <T> Mono<T> resetOnTimeout(Mono<T> operation) {
         return operation.timeout(settings.connectionLivenessTimeout(), Mono.error(() -> {
-            resetConnection();
-            return new SessionFinishedException("The lock connection did not answer within [" + settings.connectionLivenessTimeout() + "]");
+            var error = new SessionFinishedException("The lock connection did not answer within [" + settings.connectionLivenessTimeout() + "]");
+            resetConnection(error);
+            return error;
         }));
     }
 
@@ -84,11 +85,10 @@ final class LockSession {
                 .flatMap(connection -> Mono.from(connection.validate(ValidationDepth.REMOTE)))
                 .transform(this::resetOnTimeout)
                 .flatMap(valid -> valid ? Mono.<Void>empty() : Mono.error(new ConnectionValidationException()))
-                .doOnError(R2dbcNonTransientResourceException.class, _ -> resetConnection())
-                .doOnError(ConnectionValidationException.class, _ -> resetConnection())
-                .onErrorResume(R2dbcNonTransientResourceException.class, _ -> Mono.empty())
-                .onErrorResume(ConnectionValidationException.class, _ -> Mono.empty())
-                .onErrorResume(SessionFinishedException.class, _ -> Mono.empty()));
+                .doOnError(R2dbcNonTransientResourceException.class, this::resetConnection)
+                .doOnError(ConnectionValidationException.class, this::resetConnection)
+                // the session was reset, nothing left to check
+                .onErrorResume(_ -> finished.get(), _ -> Mono.empty()));
     }
 
     /**
@@ -111,12 +111,25 @@ final class LockSession {
         return sessionFinished.asMono();
     }
 
-    private Mono<Connection> createConnection() {
-        return Mono.defer(() -> finished.get() ? Mono.error(new SessionFinishedException()) : connectionFactory.create());
+    /**
+     * True once the session had a usable connection, only then it could hold locks.
+     */
+    boolean connected() {
+        return connectionFactory.connected();
     }
 
-    private void resetConnection() {
+    private Mono<Connection> createConnection() {
+        return Mono.defer(() -> finished.get()
+                ? Mono.error(new SessionFinishedException())
+                : connectionFactory.create().doOnError(_ -> !connected(), this::resetConnection));
+    }
+
+    private void resetConnection(Throwable error) {
         if (finished.compareAndSet(false, true)) {
+            if (!connected()) {
+                log.warn("[{}] Could not connect the lock connection, the next lock or heartbeat tries again: {}",
+                        settings.applicationName(), error.toString());
+            }
             heartbeat.dispose();
             connectionFactory.destroy().subscribe();
             onReset.run();

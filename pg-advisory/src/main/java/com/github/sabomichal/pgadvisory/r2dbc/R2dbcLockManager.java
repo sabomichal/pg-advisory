@@ -272,7 +272,8 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
     }
 
     private static void checkConnectionOnError(LockSession session, Throwable error) {
-        if (rootCause(error) instanceof R2dbcNonTransientResourceException) {
+        // a session that has not connected yet has nothing to check
+        if (session.connected() && rootCause(error) instanceof R2dbcNonTransientResourceException) {
             session.checkAndResetConnection().subscribe();
         }
     }
@@ -282,9 +283,12 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
     }
 
     private void replaceSession() {
-        log.warn("[{}] Lock connection is broken, re-creating it, all its locks are lost", settings.applicationName());
-        // running work is cancelled after this, its key stays registered until then
-        notifyListeners(LockManagerListener::onConnectionReset);
+        // a failed connect lost no locks
+        if (session.connected()) {
+            log.warn("[{}] Lock connection is broken, re-creating it, all its locks are lost", settings.applicationName());
+            // running work is cancelled after this, its key stays registered until then
+            notifyListeners(LockManagerListener::onConnectionReset);
+        }
         var nextSession = createSession();
         session = nextSession;
         // close() sets closed before reading the session, so one of the two closes the new one
