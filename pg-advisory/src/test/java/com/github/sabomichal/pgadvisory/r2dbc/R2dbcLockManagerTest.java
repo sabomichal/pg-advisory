@@ -245,6 +245,63 @@ class R2dbcLockManagerTest {
     }
 
     @Test
+    void statementThatDoesNotAnswerResetsTheLockConnection() {
+        for (var sql : List.of("INSERT INTO", "pg_try_advisory_lock", "fencing_token + 1", "pg_advisory_unlock")) {
+            var listener = new RecordingListener();
+            // the statement holds up the queue, so the heartbeat cannot notice
+            var lockManager = lockManager(hangingFirstStatement(TestPostgres.connectionFactory(), sql),
+                    settings("A").operationTimeout(Duration.ofSeconds(1)), listener);
+            var key = newKey();
+
+            var outcome = lockManager.tryWithLock(key, handle -> Mono.just(handle.key()));
+            if (sql.equals("pg_advisory_unlock")) {
+                assertThat(await(outcome)).isEqualTo(new LockOutcome.Completed<>(key));
+            } else {
+                assertThatThrownBy(() -> await(outcome)).isInstanceOf(LockFailedException.class);
+            }
+
+            assertThat(listener.calls).containsOnlyOnce("reset");
+            // another key, the abandoned connection may hold the lock until it is closed
+            var other = newKey();
+            assertThat(lockAndUnlock(lockManager, other)).isEqualTo(new LockOutcome.Completed<>(other));
+            await().atMost(Duration.ofSeconds(10))
+                    .untilAsserted(() -> assertThat(lockAndUnlock(lockManager, key)).isEqualTo(new LockOutcome.Completed<>(key)));
+        }
+    }
+
+    @Test
+    void connectThatDoesNotAnswerIsRepeatedAndItsLateConnectionClosed() {
+        var applicationName = "lock-manager-" + UUID.randomUUID();
+        var connect = new CompletableFuture<Void>();
+        var closed = new CompletableFuture<Void>();
+        var lockManager = lockManager(delayedFirstConnect(TestPostgres.connectionFactory(), connect, closed),
+                settings(applicationName).operationTimeout(Duration.ofSeconds(1)));
+        var key = newKey();
+
+        assertThatThrownBy(() -> lockAndUnlock(lockManager, key)).isInstanceOf(LockFailedException.class);
+        assertThat(lockAndUnlock(lockManager, key)).isEqualTo(new LockOutcome.Completed<>(key));
+
+        connect.complete(null);
+        assertThat(closed).succeedsWithin(Duration.ofSeconds(10));
+    }
+
+    @Test
+    void waitForAnUncommittedRowFailsWithoutAReset() {
+        var listener = new RecordingListener();
+        var lockManager = lockManager(settings("A").operationTimeout(Duration.ofSeconds(2)), listener);
+        var key = newKey();
+        var blocker = await(Mono.<Connection>from(TestPostgres.connectionFactory().create()));
+        await(Mono.from(blocker.beginTransaction()).then(execute(blocker, "INSERT INTO advisory_lock (lock_key) VALUES ($1)", key)));
+
+        // the server ends the wait before the operation timeout
+        assertThatThrownBy(() -> lockAndUnlock(lockManager, key)).isInstanceOf(LockFailedException.class);
+        await(Mono.from(blocker.rollbackTransaction()).then(Mono.from(blocker.close())));
+
+        assertThat(lockAndUnlock(lockManager, key)).isEqualTo(new LockOutcome.Completed<>(key));
+        assertThat(listener.calls).doesNotContain("reset");
+    }
+
+    @Test
     void lockQueuedOnABrokenSessionFails() {
         var listener = new RecordingListener();
         var validating = new CompletableFuture<Void>();
@@ -660,6 +717,43 @@ class R2dbcLockManagerTest {
                             return Flux.error(new R2dbcTransientResourceException("statement failed"));
                         })
                         : proxy);
+    }
+
+    /** The first statement containing {@code sql} never answers. */
+    private static ConnectionFactory hangingFirstStatement(ConnectionFactory target, String sql) {
+        var done = new AtomicBoolean();
+        return (ConnectionFactory) Proxy.newProxyInstance(ConnectionFactory.class.getClassLoader(), new Class<?>[]{ConnectionFactory.class},
+                (_, method, args) -> method.getName().equals("create")
+                        ? Mono.<Connection>from(target.create()).map(connection -> hangingStatement(connection, sql, done))
+                        : method.invoke(target, args));
+    }
+
+    private static Connection hangingStatement(Connection target, String sql, AtomicBoolean done) {
+        return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
+                (_, method, args) -> method.getName().equals("createStatement") && ((String) args[0]).contains(sql) && done.compareAndSet(false, true)
+                        ? hangingExecution()
+                        : method.invoke(target, args));
+    }
+
+    private static Statement hangingExecution() {
+        return (Statement) Proxy.newProxyInstance(Statement.class.getClassLoader(), new Class<?>[]{Statement.class},
+                (proxy, method, _) -> method.getName().equals("execute") ? Flux.never() : proxy);
+    }
+
+    /** The first connect waits for {@code connect}, {@code closed} completes when its connection is closed. */
+    private static ConnectionFactory delayedFirstConnect(ConnectionFactory target, CompletableFuture<Void> connect, CompletableFuture<Void> closed) {
+        var first = new AtomicBoolean(true);
+        return (ConnectionFactory) Proxy.newProxyInstance(ConnectionFactory.class.getClassLoader(), new Class<?>[]{ConnectionFactory.class},
+                (_, method, args) -> method.getName().equals("create") && first.getAndSet(false)
+                        ? Mono.fromFuture(connect).then(Mono.<Connection>from(target.create())).map(connection -> observedClose(connection, closed))
+                        : method.invoke(target, args));
+    }
+
+    private static Connection observedClose(Connection target, CompletableFuture<Void> closed) {
+        return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
+                (_, method, args) -> method.getName().equals("close")
+                        ? Mono.from(target.close()).doOnSuccess(_ -> closed.complete(null))
+                        : method.invoke(target, args));
     }
 
     /** The first statement containing {@code sql} finds no row, as if the row of the key was deleted. */

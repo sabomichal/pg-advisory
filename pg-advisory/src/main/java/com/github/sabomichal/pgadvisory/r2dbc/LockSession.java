@@ -10,6 +10,7 @@ import org.slf4j.LoggerFactory;
 import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
 
+import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -35,7 +36,9 @@ final class LockSession {
     LockSession(ConnectionFactory lockConnectionFactory, AdvisoryLockDao dao, LockManagerSettings settings, Runnable onReset) {
         this.connectionFactory = new SingleConnectionFactory(
                 lockConnectionFactory,
-                connection -> dao.setApplicationName(connection, settings.applicationName()));
+                connection -> dao.setApplicationName(connection, settings.applicationName())
+                        // shorter than the operation timeout: a wait for another client's lock must not reset the session
+                        .then(dao.setLockTimeout(connection, settings.operationTimeout().dividedBy(2))));
         this.settings = settings;
         this.onReset = onReset;
         this.heartbeat = startHeartbeat();
@@ -61,6 +64,17 @@ final class LockSession {
     }
 
     /**
+     * Resets the session when {@code operation} does not answer within the operation timeout, e.g. on a half-open
+     * connection. Without it the operation would block the queue, and the heartbeat with it.
+     */
+    <T> Mono<T> resetUnlessAnswered(Mono<T> operation) {
+        return operation.timeout(settings.operationTimeout(), Mono.defer(() -> {
+            resetConnection();
+            return Mono.error(new OperationTimeoutException(settings.operationTimeout()));
+        }));
+    }
+
+    /**
      * Validates the lock connection and resets the session when it is broken. Run by the heartbeat and after a
      * non-transient error.
      */
@@ -75,6 +89,7 @@ final class LockSession {
                 .doOnError(ConnectionValidationException.class, _ -> resetConnection())
                 .onErrorResume(R2dbcNonTransientResourceException.class, _ -> Mono.empty())
                 .onErrorResume(ConnectionValidationException.class, _ -> Mono.empty())
+                .onErrorResume(OperationTimeoutException.class, _ -> Mono.empty())
                 .onErrorResume(SessionFinishedException.class, _ -> Mono.empty()));
     }
 
@@ -95,7 +110,7 @@ final class LockSession {
     }
 
     private Mono<Connection> createConnection() {
-        return Mono.defer(() -> finished.get() ? Mono.error(new SessionFinishedException()) : connectionFactory.create());
+        return Mono.defer(() -> finished.get() ? Mono.error(new SessionFinishedException()) : resetUnlessAnswered(connectionFactory.create()));
     }
 
     private void resetConnection() {
@@ -123,6 +138,12 @@ final class LockSession {
     static final class SessionFinishedException extends RuntimeException {
         SessionFinishedException() {
             super("The lock session ended before the operation ran");
+        }
+    }
+
+    private static class OperationTimeoutException extends RuntimeException {
+        OperationTimeoutException(Duration timeout) {
+            super("The lock connection did not answer within [" + timeout + "]");
         }
     }
 

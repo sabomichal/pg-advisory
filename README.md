@@ -193,6 +193,7 @@ All under `pg-advisory`.
 | `shutdown-lock-timeout`                 | `30s`                | How long closing waits for the queued operations, then it closes anyway.  |
 | `heartbeat-interval`                    | `1s`                 | How often the lock connection is validated, a broken one is re-created.   |
 | `heartbeat-timeout`                     | `5s`                 | How long a validation may take, then the connection counts as broken.     |
+| `operation-timeout`                     | `10s`                | How long connecting or one statement may take, then the connection counts as broken. |
 | `unlock-retry-min-backoff`              | `100ms`              | First delay before a failed unlock is repeated.                           |
 | `unlock-retry-max-backoff`              | `5s`                 | Longest delay between the repeats of a failed unlock.                     |
 | `r2dbc.url` / `username` / `password`   | *(`spring.r2dbc.*`)* | Dedicated, unpooled lock connection.                                      |
@@ -219,7 +220,10 @@ with a backoff, each time at the end of the queue, so that other locks go on, an
 until it succeeds. The lock connection serves one operation at a time, the others wait in a FIFO queue.
 
 A heartbeat validates the lock connection every `heartbeat-interval`, through the same queue. A
-validation that does not answer within `heartbeat-timeout` counts as broken. A broken connection is
+validation that does not answer within `heartbeat-timeout` counts as broken, and so does connecting or a
+statement without an answer within `operation-timeout`, e.g. after a network failure. A statement that
+only waits for another client's lock, e.g. for an uncommitted row of the key, is cancelled by the server
+after half of `operation-timeout` (`lock_timeout`), and the connection stays. A broken connection is
 re-created, which drops its locks, and `LockManagerListener.onConnectionReset` is called. The
 operations still queued for it end with it: a lock fails with `LockFailedException`, an unlock has
 nothing left to release.
@@ -228,7 +232,8 @@ nothing left to release.
 
 - **Fencing is up to the application.** When the lock connection dies, PostgreSQL releases its locks
   and another instance can take over, while work of this instance may still be running and committing.
-  The heartbeat notices it within `heartbeat-interval` and calls `LockManagerListener.onConnectionReset`,
+  The heartbeat notices it within `heartbeat-interval`, or after `heartbeat-timeout` or
+  `operation-timeout` when the connection does not answer at all, and calls `LockManagerListener.onConnectionReset`,
   the work itself is not told. The library issues the fencing token, the target of a write has to check
   it, see [Fencing token](#fencing-token).
 - Known weaknesses of the current implementation, e.g. closing does not wait for running work, and how

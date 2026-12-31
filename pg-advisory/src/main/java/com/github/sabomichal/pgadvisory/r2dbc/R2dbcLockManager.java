@@ -137,12 +137,12 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
         // connection closes. The single INSERT is atomic anyway.
         var session = this.session;
         return session.execute(lockConnection -> lockConnection
-                        .flatMap(connection -> dao.createLockRecord(connection, key)
+                        .flatMap(connection -> session.resetUnlessAnswered(dao.createLockRecord(connection, key))
                                 .doOnNext(rowsUpdated ->
                                         log.trace(rowsUpdated > 0 ? "[{}] Lock record created key=[{}]" : "[{}] Lock record exists key=[{}]", settings.applicationName(), key))
-                                .then(dao.lock(connection, key))
+                                .then(session.resetUnlessAnswered(dao.lock(connection, key)))
                                 .flatMap(acquired -> acquired
-                                        ? dao.nextFencingToken(connection, key)
+                                        ? session.resetUnlessAnswered(dao.nextFencingToken(connection, key))
                                         .map(token -> locked(key, token, started, session))
                                         // not an error: the held lock is released after this task, like any other
                                         .onErrorResume(error -> Mono.just(noToken(key, error, started, session)))
@@ -204,7 +204,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
      */
     private Mono<Void> release(LockSession session, String key) {
         return session.execute(lockConnection -> lockConnection
-                        .flatMap(connection -> dao.unlock(connection, key))
+                        .flatMap(connection -> session.resetUnlessAnswered(dao.unlock(connection, key)))
                         // the lock went with the ended session
                         .onErrorResume(LockSession.SessionFinishedException.class, _ -> Mono.just(false)))
                 .retryWhen(Retry.backoff(Long.MAX_VALUE, settings.unlockRetryMinBackoff())

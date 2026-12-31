@@ -5,6 +5,7 @@ import io.r2dbc.spi.ConnectionFactory;
 import org.jspecify.annotations.Nullable;
 import reactor.core.publisher.Mono;
 
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
@@ -15,6 +16,7 @@ import java.util.function.Function;
 final class SingleConnectionFactory {
 
     private final AtomicReference<@Nullable Connection> created = new AtomicReference<>();
+    private final AtomicBoolean destroyed = new AtomicBoolean();
     private final Mono<Connection> connection;
 
     /**
@@ -22,7 +24,13 @@ final class SingleConnectionFactory {
      */
     SingleConnectionFactory(ConnectionFactory target, Function<Connection, Mono<Void>> initializer) {
         this.connection = Mono.<Connection>from(target.create())
-                .doOnNext(created::set)
+                .doOnNext(newConnection -> {
+                    created.set(newConnection);
+                    // connected only after destroy()
+                    if (destroyed.get()) {
+                        destroy().subscribe();
+                    }
+                })
                 .flatMap(newConnection -> initializer.apply(newConnection).thenReturn(newConnection))
                 .cache();
     }
@@ -32,10 +40,11 @@ final class SingleConnectionFactory {
     }
 
     /**
-     * Closes the connection if there is one, PostgreSQL then releases its session advisory locks.
+     * Closes the connection, also one still being created, PostgreSQL then releases its session advisory locks.
      */
     Mono<Void> destroy() {
         return Mono.defer(() -> {
+            destroyed.set(true);
             var shared = created.getAndSet(null);
             return shared == null ? Mono.empty() : Mono.from(shared.close()).onErrorComplete();
         });

@@ -14,6 +14,9 @@ import java.util.regex.Pattern;
  *                              lock connection anyway
  * @param heartbeatInterval     how often the lock connection is validated, a broken one is re-created
  * @param heartbeatTimeout      how long a validation of the lock connection may take, then it counts as broken
+ * @param operationTimeout      how long connecting or one statement may take, then the lock connection counts as broken. The
+ *                              server cancels a statement waiting for another client's lock after half of it, without
+ *                              a reset.
  * @param unlockRetryMinBackoff first delay before a failed unlock is repeated
  * @param unlockRetryMaxBackoff longest delay between the repeats of a failed unlock
  */
@@ -24,6 +27,7 @@ public record LockManagerSettings(
         Duration shutdownLockTimeout,
         Duration heartbeatInterval,
         Duration heartbeatTimeout,
+        Duration operationTimeout,
         Duration unlockRetryMinBackoff,
         Duration unlockRetryMaxBackoff) {
 
@@ -40,6 +44,7 @@ public record LockManagerSettings(
         Objects.requireNonNull(shutdownLockTimeout, "shutdownLockTimeout");
         Objects.requireNonNull(heartbeatInterval, "heartbeatInterval");
         Objects.requireNonNull(heartbeatTimeout, "heartbeatTimeout");
+        Objects.requireNonNull(operationTimeout, "operationTimeout");
         Objects.requireNonNull(unlockRetryMinBackoff, "unlockRetryMinBackoff");
         Objects.requireNonNull(unlockRetryMaxBackoff, "unlockRetryMaxBackoff");
     }
@@ -53,8 +58,8 @@ public record LockManagerSettings(
 
     /**
      * Starts from the defaults: table {@code advisory_lock}, application name {@code pg-advisory}, no auto-create,
-     * 30s shutdown lock timeout, a heartbeat every 1s with a 5s timeout, and a failed unlock repeated after 100ms,
-     * backing off up to 5s.
+     * 30s shutdown lock timeout, a heartbeat every 1s with a 5s timeout, a 10s operation timeout, and a failed unlock
+     * repeated after 100ms, backing off up to 5s.
      */
     public static Builder builder() {
         return new Builder();
@@ -71,6 +76,7 @@ public record LockManagerSettings(
         private Duration shutdownLockTimeout = Duration.ofSeconds(30);
         private Duration heartbeatInterval = Duration.ofSeconds(1);
         private Duration heartbeatTimeout = Duration.ofSeconds(5);
+        private Duration operationTimeout = Duration.ofSeconds(10);
         private Duration unlockRetryMinBackoff = Duration.ofMillis(100);
         private Duration unlockRetryMaxBackoff = Duration.ofSeconds(5);
 
@@ -107,6 +113,11 @@ public record LockManagerSettings(
             return this;
         }
 
+        public Builder operationTimeout(Duration operationTimeout) {
+            this.operationTimeout = operationTimeout;
+            return this;
+        }
+
         public Builder unlockRetryMinBackoff(Duration unlockRetryMinBackoff) {
             this.unlockRetryMinBackoff = unlockRetryMinBackoff;
             return this;
@@ -119,7 +130,7 @@ public record LockManagerSettings(
 
         public LockManagerSettings build() {
             return new LockManagerSettings(tableName, applicationName, autoCreateSchema, shutdownLockTimeout,
-                    heartbeatInterval, heartbeatTimeout, unlockRetryMinBackoff, unlockRetryMaxBackoff);
+                    heartbeatInterval, heartbeatTimeout, operationTimeout, unlockRetryMinBackoff, unlockRetryMaxBackoff);
         }
     }
 }

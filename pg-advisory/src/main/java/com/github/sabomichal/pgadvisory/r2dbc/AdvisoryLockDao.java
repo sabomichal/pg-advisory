@@ -6,6 +6,7 @@ import io.r2dbc.spi.Result;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.time.Duration;
 import java.util.Objects;
 import java.util.function.Function;
 
@@ -26,6 +27,9 @@ final class AdvisoryLockDao {
 
     private static final String SET_APPLICATION_NAME = """
             SELECT set_config('application_name', $1, false)""";
+
+    private static final String SET_LOCK_TIMEOUT = """
+            SELECT set_config('lock_timeout', $1, false)""";
 
     private static final String CREATE_LOCK_RECORD = """
             INSERT INTO %s (lock_key)
@@ -71,6 +75,11 @@ final class AdvisoryLockDao {
 
     Mono<Void> setApplicationName(Connection connection, String applicationName) {
         return queryOne(connection, SET_APPLICATION_NAME, _ -> 1, applicationName).then();
+    }
+
+    Mono<Void> setLockTimeout(Connection connection, Duration timeout) {
+        // 0 would switch it off
+        return queryOne(connection, SET_LOCK_TIMEOUT, _ -> 1, Math.max(1, timeout.toMillis()) + "ms").then();
     }
 
     /**
