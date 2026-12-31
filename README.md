@@ -130,7 +130,7 @@ lockManager.tryWithLock("invoices", handle -> Mono.fromCallable(() -> sendInvoic
 
 ### Lost lock
 
-When the lock connection breaks, or closing the lock manager runs out of `close-timeout`, running
+When the lock connection breaks, or closing the lock manager runs out of `shutdown-grace-period`, running
 work loses its lock. The library then cancels the work and `tryWithLock` returns `Lost`.
 
 - **The work may stop halfway.** Make it safe to run again, e.g. in one transaction.
@@ -239,7 +239,7 @@ All under `pg-advisory`.
 | `table-name`                            | `advisory_lock`      | Lock table, optionally schema qualified.                                  |
 | `application-name`                      | `pg-advisory`        | `application_name` of the lock connection, visible in `pg_stat_activity`. |
 | `schema.auto-create`                    | `false`              | Creates the lock table on start when it does not exist.                   |
-| `close-timeout`                         | `30s`                | How long closing waits for running work, then it closes, see below.       |
+| `shutdown-grace-period`                 | `30s`                | Time for running work to finish and release its locks on shutdown.        |
 | `heartbeat-interval`                    | `1s`                 | How often the lock connection is validated, a broken one is re-created.   |
 | `lock-wait-timeout`                     | `5s`                 | How long a lock waits for an uncommitted row of its key, then it fails.   |
 | `connection-liveness-timeout`           | `30s`                | How long a heartbeat, lock or unlock may go unanswered, see below.        |
@@ -287,7 +287,7 @@ Neither of these two timeouts limits the work under a lock. A lower `connection-
 but a short network stall then costs running work its locks.
 
 Closing the lock manager rejects new locks and waits for running work and its unlocks, up to
-`close-timeout`. Work still running then loses its locks and is cancelled. Keep the timeout shorter than the time the environment gives the process to stop, e.g.
+`shutdown-grace-period`. Work still running then loses its locks and is cancelled. Keep the timeout shorter than the time the environment gives the process to stop, e.g.
 30 s by default in Kubernetes.
 
 Spring may close the application's connection pool before the lock manager, and running work then fails on

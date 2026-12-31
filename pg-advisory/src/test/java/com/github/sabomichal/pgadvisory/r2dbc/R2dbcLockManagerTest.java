@@ -445,7 +445,7 @@ class R2dbcLockManagerTest {
 
     @Test
     void blockingWorkBlocksNeitherOtherLocksNorClose() {
-        var lockManager = lockManager(settings("A").closeTimeout(Duration.ofMillis(500)));
+        var lockManager = lockManager(settings("A").shutdownGracePeriod(Duration.ofMillis(500)));
         var working = new CompletableFuture<Void>();
         var stopped = new CompletableFuture<Void>();
         var outcome = lockManager.tryWithLock(newKey(), _ -> {
@@ -568,7 +568,7 @@ class R2dbcLockManagerTest {
         var key = newKey();
 
         Thread.currentThread().interrupt();
-        var lockManager = lockManager(settings("A").closeTimeout(Duration.ofMillis(500)));
+        var lockManager = lockManager(settings("A").shutdownGracePeriod(Duration.ofMillis(500)));
         assertThat(Thread.interrupted()).isTrue();
         hold(lockManager, key);
 
@@ -596,14 +596,14 @@ class R2dbcLockManagerTest {
         assertThat(closing).isNotDone();
 
         holder.release();
-        // well before the close timeout of 30s
+        // well before the shutdown grace period of 30s
         assertThat(closing).succeedsWithin(Duration.ofSeconds(10));
         assertThat(lockAndUnlock(b, key)).isEqualTo(new LockOutcome.Completed<>(key));
     }
 
     @Test
     void closeCancelsTheWorkAfterTheTimeout() {
-        var a = lockManager(settings("A").closeTimeout(Duration.ofMillis(500)));
+        var a = lockManager(settings("A").shutdownGracePeriod(Duration.ofMillis(500)));
         var b = lockManager(settings("B"));
         var key = newKey();
         var holder = hold(a, key);

@@ -10,8 +10,9 @@ import java.util.regex.Pattern;
  * @param tableName             lock table, optionally schema qualified
  * @param applicationName       {@code application_name} of the lock connection, visible in {@code pg_stat_activity}
  * @param autoCreateSchema      create the lock table when it does not exist
- * @param closeTimeout          how long closing the lock manager waits for running work and its unlocks, then it closes
- *                              the lock connection anyway and the work loses its locks
+ * @param shutdownGracePeriod   how long running work may take to finish and release its locks when the lock manager is
+ *                              closed, e.g. on application shutdown. Then the lock connection is closed anyway and the
+ *                              work loses its locks
  * @param heartbeatInterval     how often the lock connection is validated, a broken one is re-created
  * @param lockWaitTimeout       how long PostgreSQL lets a lock wait for another client's uncommitted row of the key, then
  *                              the lock fails. A key locked by another instance is not waited for, it is busy at once.
@@ -25,7 +26,7 @@ public record LockManagerSettings(
         String tableName,
         String applicationName,
         boolean autoCreateSchema,
-        Duration closeTimeout,
+        Duration shutdownGracePeriod,
         Duration heartbeatInterval,
         Duration lockWaitTimeout,
         Duration connectionLivenessTimeout,
@@ -42,7 +43,7 @@ public record LockManagerSettings(
             throw new IllegalArgumentException("Invalid table name [" + tableName + "]");
         }
         Objects.requireNonNull(applicationName, "applicationName");
-        Objects.requireNonNull(closeTimeout, "closeTimeout");
+        Objects.requireNonNull(shutdownGracePeriod, "shutdownGracePeriod");
         Objects.requireNonNull(heartbeatInterval, "heartbeatInterval");
         Objects.requireNonNull(lockWaitTimeout, "lockWaitTimeout");
         Objects.requireNonNull(connectionLivenessTimeout, "connectionLivenessTimeout");
@@ -64,7 +65,7 @@ public record LockManagerSettings(
 
     /**
      * Starts from the defaults: table {@code advisory_lock}, application name {@code pg-advisory}, no auto-create,
-     * 30s close timeout, a heartbeat every 1s, a 5s lock wait timeout, a 30s connection liveness timeout,
+     * 30s shutdown grace period, a heartbeat every 1s, a 5s lock wait timeout, a 30s connection liveness timeout,
      * and a failed unlock repeated after 100ms, backing off up to 5s.
      */
     public static Builder builder() {
@@ -79,7 +80,7 @@ public record LockManagerSettings(
         private String tableName = "advisory_lock";
         private String applicationName = "pg-advisory";
         private boolean autoCreateSchema;
-        private Duration closeTimeout = Duration.ofSeconds(30);
+        private Duration shutdownGracePeriod = Duration.ofSeconds(30);
         private Duration heartbeatInterval = Duration.ofSeconds(1);
         private Duration lockWaitTimeout = Duration.ofSeconds(5);
         private Duration connectionLivenessTimeout = Duration.ofSeconds(30);
@@ -104,8 +105,8 @@ public record LockManagerSettings(
             return this;
         }
 
-        public Builder closeTimeout(Duration closeTimeout) {
-            this.closeTimeout = closeTimeout;
+        public Builder shutdownGracePeriod(Duration shutdownGracePeriod) {
+            this.shutdownGracePeriod = shutdownGracePeriod;
             return this;
         }
 
@@ -135,7 +136,7 @@ public record LockManagerSettings(
         }
 
         public LockManagerSettings build() {
-            return new LockManagerSettings(tableName, applicationName, autoCreateSchema, closeTimeout,
+            return new LockManagerSettings(tableName, applicationName, autoCreateSchema, shutdownGracePeriod,
                     heartbeatInterval, lockWaitTimeout, connectionLivenessTimeout, unlockRetryMinBackoff, unlockRetryMaxBackoff);
         }
     }

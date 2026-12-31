@@ -13,8 +13,9 @@ import java.time.Duration;
  * @param enabled               Whether to enable the auto-configuration.
  * @param tableName             Lock table, optionally schema qualified.
  * @param applicationName       application_name of the lock connection, visible in pg_stat_activity.
- * @param closeTimeout          How long closing the lock manager waits for running work and its unlocks, then it closes
- *                              the lock connection anyway and the work loses its locks.
+ * @param shutdownGracePeriod   How long running work may take to finish and release its locks when the lock manager is
+ *                              closed, e.g. on application shutdown. Then the lock connection is closed anyway and the
+ *                              work loses its locks.
  * @param heartbeatInterval     How often the lock connection is validated, a broken one is re-created.
  * @param lockWaitTimeout       How long PostgreSQL lets a lock wait for another client's uncommitted row of the key,
  *                              then the lock fails. A key locked by another instance is not waited for, it is busy at
@@ -31,7 +32,7 @@ public record PgAdvisoryProperties(
         @DefaultValue("true") boolean enabled,
         @DefaultValue("advisory_lock") String tableName,
         @DefaultValue("pg-advisory") String applicationName,
-        @DefaultValue("30s") Duration closeTimeout,
+        @DefaultValue("30s") Duration shutdownGracePeriod,
         @DefaultValue("1s") Duration heartbeatInterval,
         @DefaultValue("5s") Duration lockWaitTimeout,
         @DefaultValue("30s") Duration connectionLivenessTimeout,
@@ -66,7 +67,7 @@ public record PgAdvisoryProperties(
                 .tableName(tableName)
                 .applicationName(applicationName)
                 .autoCreateSchema(schema.autoCreate())
-                .closeTimeout(closeTimeout)
+                .shutdownGracePeriod(shutdownGracePeriod)
                 .heartbeatInterval(heartbeatInterval)
                 .lockWaitTimeout(lockWaitTimeout)
                 .connectionLivenessTimeout(connectionLivenessTimeout)
