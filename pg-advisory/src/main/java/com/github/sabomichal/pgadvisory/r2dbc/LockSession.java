@@ -28,7 +28,7 @@ final class LockSession {
     private final Runnable onReset;
     private final SerialExecutor executor = new SerialExecutor();
     private final AtomicBoolean finished = new AtomicBoolean();
-    private final Sinks.Empty<Void> locksLost = Sinks.empty();
+    private final Sinks.Empty<Void> sessionFinished = Sinks.empty();
     private final Disposable heartbeat;
 
     /**
@@ -107,8 +107,8 @@ final class LockSession {
     /**
      * Completes when the session ends, its locks still held are lost. At once when it has ended already.
      */
-    Mono<Void> locksLost() {
-        return locksLost.asMono();
+    Mono<Void> sessionFinished() {
+        return sessionFinished.asMono();
     }
 
     private Mono<Connection> createConnection() {
@@ -121,7 +121,7 @@ final class LockSession {
             connectionFactory.destroy().subscribe();
             onReset.run();
             // after the replacement, so that cancelled work can lock again right away
-            locksLost.tryEmitEmpty();
+            sessionFinished.tryEmitEmpty();
         }
     }
 
@@ -129,7 +129,7 @@ final class LockSession {
         finished.set(true);
         heartbeat.dispose();
         // before the connection closes and another instance can lock the keys
-        locksLost.tryEmitEmpty();
+        sessionFinished.tryEmitEmpty();
         return connectionFactory.destroy();
     }
 
