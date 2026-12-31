@@ -66,9 +66,9 @@ final class LockSession {
      * task, so that the time in the queue does not count and the task handles the {@link SessionFinishedException}.
      */
     <T> Mono<T> resetOnTimeout(Mono<T> operation) {
-        return operation.timeout(settings.dbResponseTimeout(), Mono.error(() -> {
+        return operation.timeout(settings.connectionLivenessTimeout(), Mono.error(() -> {
             resetConnection();
-            return new SessionFinishedException("The lock connection did not answer within [" + settings.dbResponseTimeout() + "]");
+            return new SessionFinishedException("The lock connection did not answer within [" + settings.connectionLivenessTimeout() + "]");
         }));
     }
 

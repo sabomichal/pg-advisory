@@ -17,9 +17,9 @@ import java.time.Duration;
  *                              lock connection anyway.
  * @param heartbeatInterval     How often the lock connection is validated, a broken one is re-created.
  * @param lockWaitTimeout       How long PostgreSQL lets a lock wait for another client's uncommitted row of the key,
- *                              then the lock fails. Must be shorter than db-response-timeout.
- * @param dbResponseTimeout     How long the database may take to answer an operation on the lock connection, then the
- *                              connection counts as broken. Does not limit the work under a lock.
+ *                              then the lock fails. Must be shorter than connection-liveness-timeout.
+ * @param connectionLivenessTimeout How long a heartbeat, lock or unlock may go unanswered, then the connection counts as
+ *                              broken. Does not limit the work under a lock.
  * @param unlockRetryMinBackoff First delay before a failed unlock is repeated.
  * @param unlockRetryMaxBackoff Longest delay between the repeats of a failed unlock.
  * @param schema                Lock table schema.
@@ -33,7 +33,7 @@ public record PgAdvisoryProperties(
         @DefaultValue("30s") Duration shutdownLockTimeout,
         @DefaultValue("1s") Duration heartbeatInterval,
         @DefaultValue("5s") Duration lockWaitTimeout,
-        @DefaultValue("30s") Duration dbResponseTimeout,
+        @DefaultValue("30s") Duration connectionLivenessTimeout,
         @DefaultValue("100ms") Duration unlockRetryMinBackoff,
         @DefaultValue("5s") Duration unlockRetryMaxBackoff,
         @DefaultValue Schema schema,
@@ -68,7 +68,7 @@ public record PgAdvisoryProperties(
                 .shutdownLockTimeout(shutdownLockTimeout)
                 .heartbeatInterval(heartbeatInterval)
                 .lockWaitTimeout(lockWaitTimeout)
-                .dbResponseTimeout(dbResponseTimeout)
+                .connectionLivenessTimeout(connectionLivenessTimeout)
                 .unlockRetryMinBackoff(unlockRetryMinBackoff)
                 .unlockRetryMaxBackoff(unlockRetryMaxBackoff)
                 .build();
