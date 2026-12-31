@@ -106,7 +106,7 @@ class PgAdvisoryAutoConfigurationTest {
                         () -> options -> options.option(Option.<String>valueOf("schema"), schema))
                 .withPropertyValues(TestPostgres.r2dbcProperties())
                 // the lock table does not exist in the new schema yet
-                .withPropertyValues("pg-advisory.schema.auto-create=true")
+                .withPropertyValues("pg-advisory.auto-create-table=true")
                 .run(context -> {
                     var key = UUID.randomUUID().toString();
 
@@ -122,7 +122,7 @@ class PgAdvisoryAutoConfigurationTest {
         var locked = new CopyOnWriteArrayList<String>();
         runner.withBean(LockManagerListener.class, () -> new LockManagerListener() {
                     @Override
-                    public void onLocked(LockHandle handle, Duration lockDuration) {
+                    public void onLocked(LockHandle handle, Duration timeToLock) {
                         locked.add(handle.key());
                     }
                 })
@@ -141,7 +141,7 @@ class PgAdvisoryAutoConfigurationTest {
             lockAndUnlock(context.getBean(LockManager.class), UUID.randomUUID().toString());
 
             assertThat(context.getBean(EventCollector.class).events)
-                    .hasExactlyElementsOfTypes(PgAdvisoryEvents.Locked.class, PgAdvisoryEvents.Released.class);
+                    .hasExactlyElementsOfTypes(PgAdvisoryEvent.Locked.class, PgAdvisoryEvent.Released.class);
         });
     }
 
@@ -187,10 +187,10 @@ class PgAdvisoryAutoConfigurationTest {
 
     static class EventCollector {
 
-        final List<PgAdvisoryEvents> events = new CopyOnWriteArrayList<>();
+        final List<PgAdvisoryEvent> events = new CopyOnWriteArrayList<>();
 
         @EventListener
-        void on(PgAdvisoryEvents event) {
+        void on(PgAdvisoryEvent event) {
             events.add(event);
         }
     }

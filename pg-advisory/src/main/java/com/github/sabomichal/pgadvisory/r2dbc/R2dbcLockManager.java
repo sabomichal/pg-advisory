@@ -68,7 +68,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
     }
 
     /**
-     * Verifies the lock table, or creates a missing one when {@link LockManagerSettings#autoCreateSchema()}, then creates
+     * Verifies the lock table, or creates a missing one when {@link LockManagerSettings#autoCreateTable()}, then creates
      * the lock manager. Fails when the table is missing.
      *
      * @param lockConnectionFactory unpooled factory of the lock connection
@@ -78,7 +78,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
             ConnectionFactory lockConnectionFactory, LockManagerSettings settings, List<? extends LockManagerListener> listeners) {
         var dao = new AdvisoryLockDao(settings.tableName());
         return Mono.usingWhen(lockConnectionFactory.create(),
-                        connection -> dao.ensureTable(connection, settings.autoCreateSchema()),
+                        connection -> dao.ensureTable(connection, settings.autoCreateTable()),
                         Connection::close)
                 .then(Mono.fromSupplier(() -> new R2dbcLockManager(lockConnectionFactory, settings, listeners)));
     }
@@ -119,7 +119,7 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
     }
 
     /**
-     * Rejects new locks, waits for running work and its unlocks up to the shutdown lock timeout, then closes the lock
+     * Rejects new locks, waits for running work and its unlocks up to the close timeout, then closes the lock
      * connection and cancels work still running. Keeps waiting when interrupted, the thread stays interrupted.
      */
     @Override

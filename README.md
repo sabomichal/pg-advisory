@@ -47,7 +47,7 @@ Without Spring Boot, add the library alone; it depends on R2DBC and Reactor only
 One row per key; its `id` is the advisory lock id, its `fencing_token` the token of the last lock of the
 key. Create it with your migrations from
 `classpath:db/pg-advisory/V1__advisory_lock.sql`, or let the library create it
-(`pg-advisory.schema.auto-create=true`, `LockManagerSettings.autoCreateSchema`).
+(`pg-advisory.auto-create-table=true`, `LockManagerSettings.autoCreateTable`).
 
 ```sql
 CREATE TABLE IF NOT EXISTS advisory_lock
@@ -68,7 +68,7 @@ connections), or from your own `PgAdvisoryLockConnectionFactory` bean. Either wa
 `ConnectionFactoryOptionsBuilderCustomizer` beans apply, so that it sees the same database and schema.
 
 On start the lock manager verifies the lock table and fails when it is missing, unless
-`pg-advisory.schema.auto-create=true`. The auto-configuration backs off when you define your own
+`pg-advisory.auto-create-table=true`. The auto-configuration backs off when you define your own
 `LockManager`, and `pg-advisory.enabled=false` switches it off.
 
 `LockManagerListener` beans get the callbacks of the lock manager, and with a `MeterRegistry` it
@@ -78,14 +78,14 @@ records metrics, see [Observability](#observability).
 
 ```java
 var connectionFactory = ConnectionFactories.get("r2dbc:postgresql://user:password@localhost/app");  // unpooled
-var settings = LockManagerSettings.builder().autoCreateSchema(true).build();
+var settings = LockManagerSettings.builder().autoCreateTable(true).build();
 var lockManager = R2dbcLockManager.create(connectionFactory, settings,
         List.of(new MicrometerLockManagerListener(meterRegistry))).block();                       // listeners, may be empty
 // ...
 lockManager.close();
 ```
 
-`create` verifies the lock table and fails when it is missing, unless `autoCreateSchema` is set.
+`create` verifies the lock table and fails when it is missing, unless `autoCreateTable` is set.
 
 In a Spring application without Boot, return it from a `@Bean` method; Spring closes it on shutdown.
 
@@ -130,7 +130,7 @@ lockManager.tryWithLock("invoices", handle -> Mono.fromCallable(() -> sendInvoic
 
 ### Lost lock
 
-When the lock connection breaks, or closing the lock manager runs out of `shutdown-lock-timeout`, running
+When the lock connection breaks, or closing the lock manager runs out of `close-timeout`, running
 work loses its lock. The library then cancels the work and `tryWithLock` returns `Lost`.
 
 - **The work may stop halfway.** Make it safe to run again, e.g. in one transaction.
@@ -213,7 +213,7 @@ non-blocking. A listener that throws is logged and affects neither the locking n
 
 With Spring Boot every `LockManagerListener` bean is registered, and the auto-configuration adds two:
 
-- The callbacks are published as Spring application events, the sealed `PgAdvisoryEvents`: `Locked`,
+- The callbacks are published as Spring application events, the sealed `PgAdvisoryEvent`: `Locked`,
   `Busy`, `LockFailed`, `Released` and `ConnectionReset`. They are published synchronously on the
   locking path as well.
 - With a Micrometer `MeterRegistry`, e.g. from Spring Boot Actuator, `MicrometerLockManagerListener`
@@ -238,10 +238,10 @@ All under `pg-advisory`.
 | `enabled`                               | `true`               | Enables the auto-configuration.                                           |
 | `table-name`                            | `advisory_lock`      | Lock table, optionally schema qualified.                                  |
 | `application-name`                      | `pg-advisory`        | `application_name` of the lock connection, visible in `pg_stat_activity`. |
-| `schema.auto-create`                    | `false`              | Creates the lock table on start when it does not exist.                   |
-| `shutdown-lock-timeout`                 | `30s`                | How long closing waits for running work, then it closes, see below.       |
+| `auto-create-table`                     | `false`              | Creates the lock table on start when it does not exist.                   |
+| `close-timeout`                         | `30s`                | How long closing waits for running work, then it closes, see below.       |
 | `heartbeat-interval`                    | `1s`                 | How often the lock connection is validated, a broken one is re-created.   |
-| `lock-wait-timeout`                     | `5s`                 | How long a lock waits for an uncommitted row of its key, then it fails.   |
+| `row-lock-timeout`                      | `5s`                 | How long a lock waits for an uncommitted row of its key, then it fails.   |
 | `connection-liveness-timeout`           | `30s`                | How long a heartbeat, lock or unlock may go unanswered, see below.        |
 | `unlock-retry-min-backoff`              | `100ms`              | First delay before a failed unlock is repeated.                           |
 | `unlock-retry-max-backoff`              | `5s`                 | Longest delay between the repeats of a failed unlock.                     |
@@ -279,14 +279,14 @@ A failed connect is not a reset, no lock was lost: the lock ends with `Failed` a
 lock or heartbeat connects again.
 
 A lock that only waits for another client's uncommitted row of its key is ended by PostgreSQL after
-`lock-wait-timeout`: it ends with `Failed`, the connection and its other locks stay.
-`lock-wait-timeout` must therefore be shorter than `connection-liveness-timeout`.
+`row-lock-timeout`: it ends with `Failed`, the connection and its other locks stay.
+`row-lock-timeout` must therefore be shorter than `connection-liveness-timeout`.
 
 Neither of these two timeouts limits the work under a lock. A lower `connection-liveness-timeout` notices an outage sooner,
 but a short network stall then costs running work its locks.
 
 Closing the lock manager rejects new locks and waits for running work and its unlocks, up to
-`shutdown-lock-timeout`. Work still running then loses its locks and is cancelled. Keep the timeout shorter than the time the environment gives the process to stop, e.g.
+`close-timeout`. Work still running then loses its locks and is cancelled. Keep the timeout shorter than the time the environment gives the process to stop, e.g.
 30 s by default in Kubernetes.
 
 Spring may close the application's connection pool before the lock manager, and running work then fails on

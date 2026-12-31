@@ -54,7 +54,7 @@ public class PgAdvisoryAutoConfiguration {
         return properties.toSettings();
     }
 
-    /** Publishes the callbacks of the lock manager as {@link PgAdvisoryEvents}. */
+    /** Publishes the callbacks of the lock manager as {@link PgAdvisoryEvent}. */
     @Bean
     @ConditionalOnMissingBean
     public ApplicationEventPublishingListener pgAdvisoryEventPublishingListener(ApplicationEventPublisher publisher) {

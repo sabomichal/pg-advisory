@@ -36,19 +36,19 @@ public class MicrometerLockManagerListener implements LockManagerListener {
     }
 
     @Override
-    public void onLocked(LockHandle handle, Duration lockDuration) {
+    public void onLocked(LockHandle handle, Duration timeToLock) {
         held.incrementAndGet();
-        locked.record(lockDuration);
+        locked.record(timeToLock);
     }
 
     @Override
-    public void onBusy(String key, LockOutcome.Busy<?> busy, Duration lockDuration) {
-        (busy.sameInstance() ? busySameInstance : busyOtherInstance).record(lockDuration);
+    public void onBusy(String key, LockOutcome.Busy<?> busy, Duration timeToLock) {
+        (busy.sameInstance() ? busySameInstance : busyOtherInstance).record(timeToLock);
     }
 
     @Override
-    public void onLockFailed(String key, LockFailedException error, Duration lockDuration) {
-        failed.record(lockDuration);
+    public void onLockFailed(String key, LockFailedException error, Duration timeToLock) {
+        failed.record(timeToLock);
     }
 
     @Override

@@ -38,7 +38,7 @@ final class LockSession {
         this.connectionFactory = new SingleConnectionFactory(
                 lockConnectionFactory,
                 connection -> dao.setApplicationName(connection, settings.applicationName())
-                        .then(Mono.from(connection.setLockWaitTimeout(settings.lockWaitTimeout()))));
+                        .then(Mono.from(connection.setLockWaitTimeout(settings.rowLockTimeout()))));
         this.settings = settings;
         this.onReset = onReset;
         this.heartbeat = startHeartbeat();
@@ -92,14 +92,14 @@ final class LockSession {
     }
 
     /**
-     * Ends the session after {@code allLocksReleased} and the queued tasks, or after the shutdown lock timeout at the latest.
+     * Ends the session after {@code allLocksReleased} and the queued tasks, or after the close timeout at the latest.
      * The heartbeat runs until then. Not a reset, {@code onReset} is not called.
      */
     Mono<Void> close(Mono<Void> allLocksReleased) {
         return allLocksReleased.then(executor.submit(this::destroy))
-                .timeout(settings.shutdownLockTimeout(), Mono.defer(() -> {
+                .timeout(settings.closeTimeout(), Mono.defer(() -> {
                     log.warn("[{}] Running work or its unlocks did not finish within [{}], closing the lock connection anyway, its locks are lost",
-                            settings.applicationName(), settings.shutdownLockTimeout());
+                            settings.applicationName(), settings.closeTimeout());
                     return destroy();
                 }));
     }
