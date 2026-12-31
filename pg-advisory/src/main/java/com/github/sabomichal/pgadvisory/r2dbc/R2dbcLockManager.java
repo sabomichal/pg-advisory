@@ -12,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
+import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 import reactor.util.retry.Retry;
 
@@ -37,6 +38,13 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(R2dbcLockManager.class);
 
+    /**
+     * Apart from the work: the shared {@code boundedElastic()} may reuse the thread of cancelled work that still blocks,
+     * the {@link LockLostException} would then wait for that work.
+     */
+    private static final Scheduler OUTCOME_SCHEDULER = Schedulers.newBoundedElastic(
+            Schedulers.DEFAULT_BOUNDED_ELASTIC_SIZE, Schedulers.DEFAULT_BOUNDED_ELASTIC_QUEUESIZE, "pg-advisory-outcome", 60, true);
+
     private final ConnectionFactory lockConnectionFactory;
     private final LockManagerSettings settings;
     private final List<LockManagerListener> listeners;
@@ -50,10 +58,9 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
     private volatile LockSession session;
 
     /**
-     * @param lockConnectionFactory unpooled factory of the lock connection
-     * @param listeners             called in order, a failing one is logged and does not stop the others
+     * The lock table must exist, see {@link #create}.
      */
-    public R2dbcLockManager(ConnectionFactory lockConnectionFactory, LockManagerSettings settings, List<? extends LockManagerListener> listeners) {
+    R2dbcLockManager(ConnectionFactory lockConnectionFactory, LockManagerSettings settings, List<? extends LockManagerListener> listeners) {
         this.lockConnectionFactory = lockConnectionFactory;
         this.settings = settings;
         this.listeners = List.copyOf(listeners);
@@ -62,31 +69,28 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
     }
 
     /**
-     * Without listeners
+     * Verifies the lock table, or creates a missing one when {@link LockManagerSettings#autoCreateSchema()}, then creates
+     * the lock manager. Fails when the table is missing.
+     *
+     * @param lockConnectionFactory unpooled factory of the lock connection
+     * @param listeners             called in order, a failing one is logged and does not stop the others
      */
-    public R2dbcLockManager(ConnectionFactory lockConnectionFactory, LockManagerSettings settings) {
-        this(lockConnectionFactory, settings, List.of());
+    public static Mono<R2dbcLockManager> create(
+            ConnectionFactory lockConnectionFactory, LockManagerSettings settings, List<? extends LockManagerListener> listeners) {
+        var dao = new AdvisoryLockDao(settings.tableName());
+        return Mono.usingWhen(lockConnectionFactory.create(),
+                        connection -> dao.ensureTable(connection, settings.autoCreateSchema()),
+                        Connection::close)
+                .then(Mono.fromSupplier(() -> new R2dbcLockManager(lockConnectionFactory, settings, listeners)));
     }
 
     @Override
     public <T> Mono<LockOutcome<T>> tryWithLock(String key, Function<LockHandle, Mono<T>> work) {
-        return tryWithLock(
-                key, _ -> {
-                }, _ -> {
-                }, work
-        );
-    }
-
-    @Override
-    public <T> Mono<LockOutcome<T>> tryWithLock(
-            String key, Consumer<LockHandle> onLock, Consumer<LockHandle> onFinally, Function<LockHandle, Mono<T>> work) {
         return Mono.usingWhen(
                         Mono.defer(() -> lock(key)),
                         attempt -> switch (attempt) {
                             case LockAttempt.Locked(var handle, _, var session) -> cancelWhenLockLost(session, handle, work)
-                                    .contextWrite(context -> context.put(LockHandle.CONTEXT_KEY, handle))
-                                    .doFirst(() -> onLock.accept(handle))
-                                    .doFinally(_ -> onFinally.accept(handle))
+                                    .contextWrite(context -> context.put(LockHandle.class, handle))
                                     .<LockOutcome<T>>map(LockOutcome.Completed::new)
                                     .defaultIfEmpty(new LockOutcome.Completed<>(null));
                             case LockAttempt.NoToken(_, var error, _) -> Mono.error(error);
@@ -97,7 +101,9 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
                             case LockAttempt.NoToken noToken -> release(noToken.session(), noToken.key());
                             case LockAttempt.Busy _ -> Mono.empty();
                         })
-                .doOnError(t -> checkConnectionOnError(session, t));
+                .doOnError(t -> checkConnectionOnError(session, t))
+                // a blocking caller would block the thread of the lock connection
+                .publishOn(OUTCOME_SCHEDULER);
     }
 
     /**
@@ -114,17 +120,6 @@ public final class R2dbcLockManager implements LockManager, AutoCloseable {
                 .toFuture()
                 // unlike block(), join() keeps waiting when interrupted
                 .join();
-    }
-
-    /**
-     * Verifies the lock table on its own connection, creates a missing one when
-     * {@link LockManagerSettings#autoCreateSchema()}. Run it before the lock manager, with the same factory.
-     */
-    public static Mono<Void> ensureTable(ConnectionFactory connectionFactory, LockManagerSettings settings) {
-        var dao = new AdvisoryLockDao(settings.tableName());
-        return Mono.usingWhen(connectionFactory.create(),
-                connection -> dao.ensureTable(connection, settings.autoCreateSchema()),
-                Connection::close);
     }
 
     /**

@@ -101,29 +101,18 @@ class R2dbcLockManagerTest {
     }
 
     @Test
-    void callsOnLockBeforeAndOnFinallyAfterTheWork() {
+    void theOutcomeAndTheErrorMayBeHandledByBlockingCode() {
         var lockManager = lockManager(settings("A"));
         var key = newKey();
-        var calls = new CopyOnWriteArrayList<String>();
 
-        await(lockManager.tryWithLock(key, handle -> calls.add("lock " + handle.key()), handle -> calls.add("finally " + handle.key()),
-                _ -> Mono.fromRunnable(() -> calls.add("work"))));
+        // block() fails on the thread of the lock connection
+        LockOutcome<String> afterOutcome = await(lockManager.tryWithLock(key, _ -> Mono.just("work"))
+                .map(_ -> lockAndUnlock(lockManager, key)));
+        LockOutcome<String> afterError = await(lockManager.<String>tryWithLock(key, _ -> Mono.error(new IllegalStateException("work failed")))
+                .onErrorResume(IllegalStateException.class, _ -> Mono.just(lockAndUnlock(lockManager, key))));
 
-        assertThat(calls).containsExactly("lock " + key, "work", "finally " + key);
-    }
-
-    @Test
-    void busyKeyDoesNotCallTheCallbacks() {
-        var lockManager = lockManager(settings("A"));
-        var key = newKey();
-        var holder = hold(lockManager, key);
-        var calls = new CopyOnWriteArrayList<String>();
-
-        var outcome = await(lockManager.tryWithLock(key, _ -> calls.add("lock"), _ -> calls.add("finally"), _ -> Mono.just("work")));
-
-        assertThat(outcome).isEqualTo(new LockOutcome.Busy<>(true));
-        assertThat(calls).isEmpty();
-        holder.release();
+        assertThat(afterOutcome).isEqualTo(new LockOutcome.Completed<>(key));
+        assertThat(afterError).isEqualTo(new LockOutcome.Completed<>(key));
     }
 
     @Test
@@ -388,8 +377,7 @@ class R2dbcLockManagerTest {
         var working = new CompletableFuture<Void>();
         var calls = new CopyOnWriteArrayList<String>();
         var busyWhenCancelled = new CompletableFuture<LockOutcome<String>>();
-        var outcome = a.tryWithLock(key, _ -> {
-        }, _ -> calls.add("finally"), _ -> Mono.<String>never()
+        var outcome = a.tryWithLock(key, _ -> Mono.<String>never()
                 .doFirst(() -> working.complete(null))
                 .doOnCancel(() -> {
                     calls.add("cancelled");
@@ -400,7 +388,7 @@ class R2dbcLockManagerTest {
         assertThat(terminateConnections(applicationName)).isEqualTo(1);
 
         assertThat(outcome).failsWithin(Duration.ofSeconds(10)).withThrowableThat().withCauseInstanceOf(LockLostException.class);
-        assertThat(calls).containsExactly("cancelled", "finally");
+        assertThat(calls).containsExactly("cancelled");
         // the key is free only after the work was cancelled
         assertThat(busyWhenCancelled).isCompletedWithValue(new LockOutcome.Busy<>(true));
         assertThat(listener.calls).containsExactly("locked " + key, "reset", "busy " + key + " here", "released " + key);
@@ -632,12 +620,13 @@ class R2dbcLockManagerTest {
     void missingTableFailsUnlessAutoCreateIsEnabled() {
         var table = "missing_" + UUID.randomUUID().toString().replace("-", "");
 
-        assertThatThrownBy(() -> await(R2dbcLockManager.ensureTable(TestPostgres.connectionFactory(), settings("A").tableName(table).build())))
+        assertThatThrownBy(() -> await(R2dbcLockManager.create(TestPostgres.connectionFactory(), settings("A").tableName(table).build(), List.of())))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining(table);
 
-        await(R2dbcLockManager.ensureTable(TestPostgres.connectionFactory(), settings("B").tableName(table).autoCreateSchema(true).build()));
-        var lockManager = lockManager(settings("B").tableName(table));
+        var lockManager = await(R2dbcLockManager.create(TestPostgres.connectionFactory(),
+                settings("B").tableName(table).autoCreateSchema(true).build(), List.of()));
+        lockManagers.add(lockManager);
         var key = newKey();
         assertThat(lockAndUnlock(lockManager, key)).isEqualTo(new LockOutcome.Completed<>(key));
     }
