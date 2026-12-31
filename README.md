@@ -102,7 +102,8 @@ In a Spring application without Boot, return it from a `@Bean` method; Spring cl
 
 It fails with `LockFailedException` when the key could not be locked because of an error, e.g. the
 database is unreachable, the lock manager is closed, or the fencing token could not be issued (the
-lock is released before); the work did not run then either. Errors of
+lock is released before); the work did not run then either. It fails with `LockLostException` when the
+lock was lost while the work ran, see [Lost lock](#lost-lock). Errors of
 the work are propagated unchanged. A failed unlock does not fail it: the unlock is repeated with a
 backoff from `unlock-retry-min-backoff` up to `unlock-retry-max-backoff` until it succeeds or the lock
 connection is re-created, and `tryWithLock` completes only then.
@@ -110,12 +111,25 @@ connection is re-created, and `tryWithLock` completes only then.
 The work and the callbacks get a `LockManager.LockHandle` with the key and the fencing token of the lock. The handle is also in
 the Reactor context of the work, so code deep inside it finds the lock with `LockHandle.current()`.
 
+### Lost lock
+
+When the lock connection breaks, or closing the lock manager runs out of `shutdown-lock-timeout`, running
+work loses its lock. The library then cancels the work and `tryWithLock` fails with `LockLostException`.
+
+- **The work may stop halfway.** Make it safe to run again, e.g. in one transaction.
+- **Only the reactive chain is cancelled.** Blocking code that already runs may go on, and so may a query
+  already sent to the database. The library cannot see when they end: the key is free on this instance
+  right after the cancel, and other instances can lock it as soon as the connection is gone.
+- **The loss is noticed late**, within `heartbeat-interval`, or `connection-liveness-timeout` when the
+  connection does not answer. For writes that must not land after those of a newer holder use the fencing
+  token.
+
 ### Fencing token
 
 A lock does not guarantee that its holder still has it when a write arrives. When the lock connection
 dies, PostgreSQL releases the lock, another instance takes the key over, and a write of the old holder
-may land after the writes of the new one. The old holder does not know yet that its lock is gone, and
-`onConnectionReset` may come after its last check. So the library issues a token, and the target of a
+may land after the writes of the new one. The old holder does not know yet that its lock is gone, its
+work may be cancelled only after that write. So the library issues a token, and the target of a
 write checks it.
 
 `LockHandle.fencingToken()` grows with every lock of the key, by any instance. Pass it along with the
@@ -156,7 +170,7 @@ A `LockManagerListener` gets a callback for every lock attempt and every release
 | `onBusy`            | The key was busy, with the `Busy` outcome.                                               |
 | `onLockFailed`      | Locking failed with `LockFailedException`.                                               |
 | `onReleased`        | After the lock was released, a failed unlock is repeated until then. Every `onLocked` is followed by exactly one. |
-| `onConnectionReset` | The lock connection was found broken and re-created. Its locks are gone, so work running under them should stop. |
+| `onConnectionReset` | The lock connection was found broken and re-created. Its locks are gone, work running under them is cancelled right after. |
 
 The lock callbacks get the time it took to lock, including the wait for the lock connection, and
 `onReleased` the time the lock was held. The callbacks run on the locking path, so keep them fast and
@@ -204,7 +218,7 @@ All under `pg-advisory`.
 
 1. **In memory**, so that the same instance cannot lock it again: session advisory locks are
    reentrant on the one lock connection. A key held here is `Busy(sameInstance = true)` until its work
-   ends, also after the lock connection was re-created.
+   ends or is cancelled.
 2. **In PostgreSQL**, on the shared lock connection, in autocommit:
    ```sql
    INSERT INTO advisory_lock (lock_key) VALUES (:key) ON CONFLICT (lock_key) DO NOTHING;
@@ -222,7 +236,8 @@ until it succeeds. The lock connection serves one operation at a time, the other
 A heartbeat validates the lock connection every `heartbeat-interval`, through the same queue. A
 heartbeat, lock or unlock not answered within `connection-liveness-timeout`, not counting its time in
 the queue, means a broken connection. A broken connection is re-created, which drops its locks, and
-`LockManagerListener.onConnectionReset` is called. The operations still queued for it end with it: a
+`LockManagerListener.onConnectionReset` is called, then running work is cancelled, see
+[Lost lock](#lost-lock). The operations still queued for it end with it: a
 lock fails with `LockFailedException`, an unlock has nothing left to release.
 
 A lock that only waits for another client's uncommitted row of its key is ended by PostgreSQL after
@@ -233,8 +248,7 @@ Neither of these two timeouts limits the work under a lock. A lower `connection-
 but a short network stall then costs running work its locks.
 
 Closing the lock manager rejects new locks and waits for running work and its unlocks, up to
-`shutdown-lock-timeout`. Work still running then loses its locks, and another instance can start the same
-work next to it. Keep the timeout shorter than the time the environment gives the process to stop, e.g.
+`shutdown-lock-timeout`. Work still running then loses its locks and is cancelled. Keep the timeout shorter than the time the environment gives the process to stop, e.g.
 30 s by default in Kubernetes.
 
 Spring may close the application's connection pool before the lock manager, and running work then fails on
@@ -244,11 +258,10 @@ the `LockManager`: Spring closes beans in the reverse order of their creation.
 ## Limitations
 
 - **Fencing is up to the application.** When the lock connection dies, PostgreSQL releases its locks
-  and another instance can take over, while work of this instance may still be running and committing.
-  The heartbeat notices it within `heartbeat-interval` and calls `LockManagerListener.onConnectionReset`,
-  the work itself is not told. The library issues the fencing token, the target of a write has to check
+  and another instance can take over, while work of this instance may still be running and committing
+  until the heartbeat notices it and the work is cancelled. The library issues the fencing token, the target of a write has to check
   it, see [Fencing token](#fencing-token).
-- Known weaknesses of the current implementation, e.g. work cannot learn that its lock is lost, and how
+- Known weaknesses of the current implementation, e.g. a failed connect is reported as a reset, and how
   they are going to be fixed step by step: see [ROADMAP.md](ROADMAP.md).
 - The lock connection must reach PostgreSQL directly or through a pooler in session mode, and must
   not come from a pool. `idle_session_timeout` of the database must be longer than `heartbeat-interval`.

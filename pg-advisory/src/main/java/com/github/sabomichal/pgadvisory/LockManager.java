@@ -13,7 +13,8 @@ public interface LockManager {
 
     /**
      * Locks {@code key} without waiting, runs {@code work} and unlocks, completes only after the lock is released. Never
-     * empty. {@link LockFailedException}: not locked because of an error, the work did not run. Errors of the work pass
+     * empty. {@link LockFailedException}: not locked because of an error, the work did not run. {@link LockLostException}:
+     * the lock was lost and the running work cancelled, blocking code in it may still run. Errors of the work pass
      * unchanged.
      */
     <T> Mono<LockOutcome<T>> tryWithLock(
