@@ -3,7 +3,6 @@ package com.github.sabomichal.pgadvisory;
 import org.jspecify.annotations.Nullable;
 import reactor.core.publisher.Mono;
 
-import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -18,19 +17,10 @@ public interface LockManager {
      * {@link LockHandle#onCancel}. Errors of the work pass unchanged.
      * <p>
      * The work starts on {@code Schedulers.boundedElastic()}, so it may block. Use {@code subscribeOn} in the work for
-     * another scheduler.
+     * another scheduler. The outcome or error arrives on a separate bounded elastic scheduler, so the code that
+     * handles it may block too.
      */
-    <T> Mono<LockOutcome<T>> tryWithLock(
-            String key, Function<LockHandle, Mono<T>> work
-    );
-
-    /**
-     * Like {@link #tryWithLock(String, Function)}, with callbacks right around {@code work}, not called when busy.
-     * The callbacks must not block, they may run on the thread of the lock connection.
-     */
-    <T> Mono<LockOutcome<T>> tryWithLock(
-            String key, Consumer<LockHandle> onLock, Consumer<LockHandle> onFinally, Function<LockHandle, Mono<T>> work
-    );
+    <T> Mono<LockOutcome<T>> tryWithLock(String key, Function<LockHandle, Mono<T>> work);
 
     /**
      * Result of {@link #tryWithLock}.
@@ -51,20 +41,16 @@ public interface LockManager {
     }
 
     /**
-     * A lock held by {@link #tryWithLock}, passed to its work and callbacks.
+     * A lock held by {@link #tryWithLock}, passed to its work.
      */
     interface LockHandle {
 
         /**
-         * Key of the handle in the Reactor context of the work.
-         */
-        Object CONTEXT_KEY = LockHandle.class;
-
-        /**
-         * The handle of the enclosing {@link #tryWithLock}, empty outside of it.
+         * The handle of the enclosing {@link #tryWithLock}, empty outside of it. It is in the Reactor context of the work
+         * under the key {@code LockHandle.class}.
          */
         static Mono<LockHandle> current() {
-            return Mono.deferContextual(context -> Mono.justOrEmpty(context.getOrEmpty(CONTEXT_KEY)));
+            return Mono.deferContextual(context -> Mono.justOrEmpty(context.getOrEmpty(LockHandle.class)));
         }
 
         /**
