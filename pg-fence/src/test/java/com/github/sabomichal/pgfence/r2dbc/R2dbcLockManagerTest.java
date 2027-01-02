@@ -336,6 +336,21 @@ class R2dbcLockManagerTest {
     }
 
     @Test
+    void postgresReleasesTheLocksOfAConnectionItNoLongerHearsFrom() {
+        // the heartbeat stops and the close never reaches PostgreSQL, like after a network outage
+        var a = lockManager(unreachableClose(hangingFirstValidation(TestPostgres.connectionFactory(), new CompletableFuture<>())),
+                settings("A").heartbeatInterval(Duration.ofMillis(200))
+                        .lockWaitTimeout(Duration.ofMillis(200)).connectionLivenessTimeout(Duration.ofMillis(500)));
+        var b = lockManager(settings("B"));
+        var key = newKey();
+
+        assertThat(hold(a, key).outcome().join()).isInstanceOf(LockOutcome.Lost.class);
+
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(lockAndUnlock(b, key)).isEqualTo(new LockOutcome.Completed<>(key)));
+    }
+
+    @Test
     void lockWaitingForAnUncommittedRowFailsWithoutAReset() {
         var listener = new RecordingListener();
         var a = lockManager(settings("A").lockWaitTimeout(Duration.ofMillis(300)), listener);
@@ -977,6 +992,13 @@ class R2dbcLockManagerTest {
                 (_, method, args) -> method.getName().equals("validate")
                         ? Mono.fromRunnable(() -> validating.complete(null)).then(Mono.never())
                         : method.invoke(target, args));
+    }
+
+    /** Closing a connection does nothing, PostgreSQL does not learn about it. */
+    private static ConnectionFactory unreachableClose(ConnectionFactory target) {
+        return connectionFactory(target, () -> Mono.<Connection>from(target.create())
+                .map(connection -> (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
+                        (_, method, args) -> method.getName().equals("close") ? Mono.empty() : method.invoke(connection, args))));
     }
 
     private static String newKey() {
