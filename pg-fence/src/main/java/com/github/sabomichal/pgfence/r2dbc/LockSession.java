@@ -11,6 +11,7 @@ import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 
+import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -38,6 +39,7 @@ final class LockSession {
         this.connectionFactory = new SingleConnectionFactory(
                 lockConnectionFactory,
                 connection -> dao.setApplicationName(connection, settings.applicationName())
+                        .then(dao.setIdleSessionTimeout(connection, idleSessionTimeout(settings)))
                         .then(Mono.from(connection.setLockWaitTimeout(settings.lockWaitTimeout()))));
         this.settings = settings;
         this.onReset = onReset;
@@ -147,6 +149,14 @@ final class LockSession {
         // before the connection closes and another instance can lock the keys
         sessionFinished.tryEmitEmpty();
         return connectionFactory.destroy();
+    }
+
+    /**
+     * How long PostgreSQL keeps the locks of an instance it no longer hears from. This instance counts a silent connection
+     * as broken after one heartbeat interval and the liveness timeout, the second interval keeps PostgreSQL from being first.
+     */
+    private static Duration idleSessionTimeout(LockManagerSettings settings) {
+        return settings.connectionLivenessTimeout().plus(settings.heartbeatInterval().multipliedBy(2));
     }
 
     private Disposable startHeartbeat() {

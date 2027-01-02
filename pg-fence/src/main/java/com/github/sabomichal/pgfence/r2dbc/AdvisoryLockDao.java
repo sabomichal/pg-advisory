@@ -6,6 +6,7 @@ import io.r2dbc.spi.Result;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.time.Duration;
 import java.util.Objects;
 import java.util.function.Function;
 
@@ -26,6 +27,12 @@ final class AdvisoryLockDao {
 
     private static final String SET_APPLICATION_NAME = """
             SELECT set_config('application_name', $1, false)""";
+
+    // no row before PostgreSQL 14, set_config of an unknown setting would fail
+    private static final String SET_IDLE_SESSION_TIMEOUT = """
+            SELECT set_config(name, $1, false)
+            FROM pg_settings
+            WHERE name = 'idle_session_timeout'""";
 
     private static final String CREATE_LOCK_RECORD = """
             INSERT INTO %s (lock_key)
@@ -71,6 +78,13 @@ final class AdvisoryLockDao {
 
     Mono<Void> setApplicationName(Connection connection, String applicationName) {
         return queryOne(connection, SET_APPLICATION_NAME, _ -> 1, applicationName).then();
+    }
+
+    /**
+     * Does nothing before PostgreSQL 14, which has no {@code idle_session_timeout}.
+     */
+    Mono<Void> setIdleSessionTimeout(Connection connection, Duration idleSessionTimeout) {
+        return queryOne(connection, SET_IDLE_SESSION_TIMEOUT, _ -> 1, idleSessionTimeout.toMillis() + "ms").then();
     }
 
     /**

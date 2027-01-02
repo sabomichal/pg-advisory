@@ -147,8 +147,10 @@ production:
 - **PgBouncer or other connection poolers:** connect to PostgreSQL directly or use **session mode**. Do not use
   transaction mode, where statements share backend connections at random: an unlock can hit a different backend
   connection than the lock, or two instances routed to the same backend session can both acquire the same key.
-- **PostgreSQL `idle_session_timeout`:** off by default. If you enable it, set it higher than `heartbeat-interval` (`1s`
-  by default); otherwise PostgreSQL can close the lock connection between heartbeats and cancel running work as `Lost`.
+- **PostgreSQL 14 or newer:** after a network outage or a server crash, PostgreSQL releases the locks of the lost instance
+  after `connection-liveness-timeout` plus two heartbeat intervals (`32s` by default). The library sets
+  `idle_session_timeout` on the lock connection for that. Older versions do not have it and can keep such locks for
+  hours, until TCP keepalive notices.
 - **`shutdown-grace-period`:** set this lower than your container's termination timeout. Kubernetes defaults to `30s`
   (the same as `shutdown-grace-period`), so configure e.g. `20s` to let running work finish or cancel cleanly before the
   process is killed.
