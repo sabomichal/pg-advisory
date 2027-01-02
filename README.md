@@ -90,8 +90,9 @@ starts executing.
 ### Fencing tokens
 
 Because a broken lock connection is detected asynchronously, a previous holder may still execute writes briefly after
-another instance has acquired the lock. To guard against stale writes, pass `handle.fencingToken()` with every write.
-The token increments every time the key is locked:
+another instance has acquired the lock. If its `work` finishes before the loss is detected, the outcome is still
+`Completed`, not `Lost`. To guard against stale writes, pass `handle.fencingToken()` with every write. The token
+increments every time the key is locked:
 
 ```sql
 UPDATE job SET result = :result, fencing_token = :token
